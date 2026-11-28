@@ -109,11 +109,12 @@ const html = (await readFile(relative('index.html'), 'utf8'))
   .replace('<html lang="en">', '<html lang="zh-Hans">')
   .replace(/<title>[^<]*<\/title>/, '<title>Little City · 手绘小镇</title>')
   .replace(/<meta name="description" content="[^"]*"\s*\/>/, '<meta name="description" content="手绘风格的城市建造游戏。放下几块积木，看小镇慢慢长大。" />')
+  .replace(/<meta\b[^>]*\bname="author"[^>]*>\s*/g, '')
   .replace(/<link\b[^>]*\brel="(?:canonical|shortcut icon|manifest)"[^>]*>\s*/g, '')
   .replace(/<meta\b[^>]*\b(?:property="og:[^"]*"|name="twitter:[^"]*")[^>]*>\s*/g, '')
   .replace('href="/src/ui/ui.css"', 'href="./style.css"')
   .replaceAll('href="/', 'href="./')
-  .replace(/<main class="lc-about">[\s\S]*?<\/main>/, '<main class="lc-about"><h1>Little City · 手绘小镇</h1><p>原作 Derek Yao。选择建筑，再点岛上的空地放置。</p></main>')
+  .replace(/<main class="lc-about">[\s\S]*?<\/main>/, '<main class="lc-about"><h1>Little City · 手绘小镇</h1><p>选择建筑，再点岛上的空地放置。</p></main>')
   .replace(/<style>([\s\S]*?)<\/style>/, (_, css) => '<style>' + fallbackCss(css) + '</style>')
   .replace('Drawing your town…', '正在画你的小镇…')
   .replace(/<script\b[^>]*>[\s\S]*?<\/script>\s*/g, '')
@@ -129,8 +130,11 @@ for (const [, resource] of html.matchAll(/\b(?:src|href)="([^"]+)"/g)) {
   }
   await access(resolve(output, resource));
 }
-await writeFile(resolve(output, 'index.html'), html + '\n<!-- Little City · Derek Yao\n' + projectLicense +
-  '\nThree.js\n' + threeLicense + '\n-->\n');
+await writeFile(resolve(output, 'index.html'), html);
+await writeFile(resolve(output, 'licenses.json'), JSON.stringify({
+  'Little City': projectLicense,
+  'Three.js': threeLicense,
+}, null, 2) + '\n');
 
 for (const name of ['app.js', 'compat.js']) {
   parse(await readFile(resolve(output, name), 'utf8'), { ecmaVersion: 2017, sourceType: 'script' });

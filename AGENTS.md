@@ -1,6 +1,6 @@
 # 小红书小游戏 · Little City
 
-在 `czhQQ/littlecity.io` 的 `xhs` 分支维护免费中文版 Builder Hub 小工具。`main` 跟踪上游，合入上游更新和维护小红书版本都在 `xhs` 分支进行。保留原作者 Derek Yao 的署名和 MIT 许可。
+在 `czhQQ/littlecity.io` 的 `xhs` 分支维护免费中文版 Builder Hub 小工具。`main` 跟踪上游，合入上游更新和维护小红书版本都在 `xhs` 分支进行。版权声明和 MIT 许可随包存放在 `licenses.json`，游戏界面只展示游戏内容和操作说明。
 
 保留现有玩法、资源和存档。小红书版关闭付费、广告、打赏和上游分析。Web 版继续使用常规 Vite 构建。
 
