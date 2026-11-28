@@ -4,12 +4,13 @@
 // three seconds. A tap on the words opens the almanac at that building. Once per kind per player.
 // Owner: Interface.
 //
-// What counts is src/guide/collection.ts. Here: the record (its own localStorage key, never in a town), and
+// What counts is src/guide/collection.ts. Here: the record (its own storage key, never in a town), and
 // telling the player's own edits from everything else. The interface runs every edit of the player's hand
 // inside `hand()`; the town changes seen outside it (a town growing, mischief, undo, a town opened) are
 // only watched, so nothing they make is ever counted.
 
 import { CELL_H, keyX, keyY, keyZ } from '@/core/grid';
+import type { CityStorage } from '@/app/storage';
 import type { Vec3 } from '@/core/mat4';
 import { collectable, dressingFacts, madeByEdit, madeInDressing, readRecord, writeRecord } from '@/guide/collection';
 import type { GuideEntry } from '@/guide/entries';
@@ -28,7 +29,7 @@ export interface Unlocked {
 }
 
 export interface CollectorHost {
-  storage: Storage | null;
+  storage: CityStorage | null;
   /** The town as it is when the collector starts. */
   shape: ShapePlan;
   /** False: nothing is counted (a scenario). */

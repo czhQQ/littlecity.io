@@ -64,7 +64,7 @@ function importRules(dir) {
 }
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
+  { ignores: ['dist/**', 'xhs-dist/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -91,5 +91,9 @@ export default tseslint.config(
     languageOptions: {
       globals: { process: 'readonly', console: 'readonly', URL: 'readonly', window: 'readonly', document: 'readonly' },
     },
+  },
+  {
+    files: ['compat-xhs.js'],
+    languageOptions: { globals: { Element: 'readonly', Event: 'readonly', Node: 'readonly' } },
   },
 );

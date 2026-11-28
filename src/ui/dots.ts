@@ -7,10 +7,11 @@
 //
 // None before the player has placed a first piece (the tutorial hand comes first), none while a town is
 // growing or the hand is on show. ?dots=reset shows them all afresh (and lets them show in a browser
-// test); ?dots=off, none. lc:dots in localStorage is what is remembered.
+// test); ?dots=off, none. The lc:dots storage key holds what is remembered.
 // Owner: Interface.
 
 import { track } from '@/app/analytics';
+import type { CityStorage } from '@/app/storage';
 import { el } from './dom';
 import { DOT_IDS, dotted, menuDotted, saveDots, startDots, stepDots, type DotId, type DotsEvent, type DotsKnown, type DotsState } from './dots-state';
 
@@ -30,7 +31,7 @@ export function setDot(button: HTMLElement, on: boolean): void {
 }
 
 export interface DotsHost {
-  storage: Storage | null;
+  storage: CityStorage | null;
   /** False: never on this page (a scenario; a browser test that did not ask for them). */
   enabled: boolean;
   /** ?dots=reset: forget what is remembered, and show them all afresh. */

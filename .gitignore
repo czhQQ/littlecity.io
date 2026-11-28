@@ -1,5 +1,7 @@
 node_modules/
 dist/
+/xhs-dist/
+/Little-City-XHS-local.zip
 .context/
 .gstack/
 coverage/

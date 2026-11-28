@@ -15,6 +15,7 @@
 // has no drawn word over it (the "BOOM!" was removed at Derek's request,
 // 2026-11-20: the smoke, dust and fire say it).
 
+import { storage } from '@/app/storage';
 import { CELL_H, keyY, type CellKey } from '@/core/grid';
 import type { Game } from '@/app/game';
 import type { Director, MischiefEvent } from '@/life/mischief/director';
@@ -133,7 +134,7 @@ export function createMischiefTools(host: {
   }
   let hinted: Record<string, boolean> = {};
   try {
-    hinted = JSON.parse(localStorage.getItem(HINTS_KEY) ?? '{}') as Record<string, boolean>;
+    hinted = JSON.parse(storage()?.getItem(HINTS_KEY) ?? '{}') as Record<string, boolean>;
   } catch {
     hinted = {};
   }
@@ -141,7 +142,7 @@ export function createMischiefTools(host: {
     if (hinted[tool]) return;
     hinted[tool] = true;
     try {
-      localStorage.setItem(HINTS_KEY, JSON.stringify(hinted));
+      storage()?.setItem(HINTS_KEY, JSON.stringify(hinted));
     } catch {
       // No storage: the hint shows once a session.
     }

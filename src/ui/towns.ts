@@ -4,6 +4,7 @@
 // question. The town on screen is marked "Here now" and cannot be deleted.
 // The keeping itself is src/app/towns.ts. Owner: Interface.
 
+import { isMiniTool } from '@/app/xhs';
 import { locale, t } from '@/i18n';
 import { el, iconButton } from './dom';
 import { icon } from './icons';
@@ -102,7 +103,7 @@ export function createTownsSheet(host: TownsHost, say: (text: string) => void): 
       }
     });
     const tools = el('div', { class: 'lc-town-tools' }, [
-      iconButton('download', t('Save to a file'), { class: 'lc-town-tool', attrs: { 'data-towns': 'download' }, on: { click: () => host.download(town.id) } }),
+      iconButton('download', t(isMiniTool ? 'Export town code' : 'Save to a file'), { class: 'lc-town-tool', attrs: { 'data-towns': 'download' }, on: { click: () => host.download(town.id) } }),
       here ? null : iconButton('trash', t('Delete'), { class: 'lc-town-tool', attrs: { 'data-towns': 'delete' }, on: { click: () => askDelete() } }),
     ]);
     const node = el('div', { class: `lc-town-card${here ? ' lc-town-here' : ''}`, attrs: { 'data-town': town.id } }, [

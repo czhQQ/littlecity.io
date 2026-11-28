@@ -11,12 +11,20 @@
 // The menu writes them (src/ui/interface.ts) and says so with an event; whoever makes the sound
 // listens: 'lc:sound-volume' and 'lc:music-volume', detail the new level 0–1.
 
+type SoundStorage = Pick<Storage, 'getItem' | 'setItem'>;
+let storage: () => SoundStorage | null = () => window.localStorage;
+
+/** The mini-tool supplies its native storage mirror before any sound settings are read. */
+export function setSoundStorage(provider: () => SoundStorage | null): void {
+  storage = provider;
+}
+
 export const SOUND_KEY = 'little-city.sound';
 export const SOUND_EVENT = 'lc:sound';
 /** The menu's Sound switch: on unless the player turned it off. */
 export function soundOn(): boolean {
   try {
-    return window.localStorage.getItem(SOUND_KEY) !== 'off';
+    return storage()?.getItem(SOUND_KEY) !== 'off';
   } catch {
     return true;
   }
@@ -39,7 +47,7 @@ export function parseVolume(raw: string | null | undefined, fallback: number): n
 
 export function readVolume(key: string, fallback: number): number {
   try {
-    return parseVolume(window.localStorage.getItem(key), fallback);
+    return parseVolume(storage()?.getItem(key), fallback);
   } catch {
     return fallback;
   }
@@ -49,7 +57,7 @@ export function readVolume(key: string, fallback: number): number {
 export function writeVolume(key: string, event: string, value: number): number {
   const v = Math.min(1, Math.max(0, value));
   try {
-    window.localStorage.setItem(key, String(Math.round(v * 100) / 100));
+    storage()?.setItem(key, String(Math.round(v * 100) / 100));
   } catch {
     // No storage: the level lasts until the page closes.
   }

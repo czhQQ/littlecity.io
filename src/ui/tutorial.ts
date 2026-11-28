@@ -7,11 +7,12 @@
 // Small and out of the way: no dark overlay, it takes no clicks, and it hides while the town grows, while
 // a menu, the almanac, a slider or My towns is open, while flying, and while nothing placeable is in hand.
 // Only for a player who has not placed a piece yet. ?tutorial=on shows it from the start whatever is
-// remembered (and remembers nothing); lc:tutorial in localStorage is what is remembered.
+// remembered (and remembers nothing). The lc:tutorial storage key holds what is remembered.
 // Owner: Interface.
 
 import type { Vec3 } from '@/core/mat4';
 import { track } from '@/app/analytics';
+import type { CityStorage } from '@/app/storage';
 import { t } from '@/i18n';
 import type { TownView } from '@/render/api';
 import { el } from './dom';
@@ -26,7 +27,7 @@ const LOOK_EVERY = 0.4;
 
 export interface TutorialHost {
   view: TownView;
-  storage: Storage | null;
+  storage: CityStorage | null;
   /** False: never on this page (a scenario; a browser test that did not ask for it). */
   enabled: boolean;
   /** ?tutorial=on: from the start, whatever is remembered, and nothing remembered. */

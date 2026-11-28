@@ -7,6 +7,9 @@
 // localStorage instead, and in memory for tests. Nothing here throws: a store
 // that fails says so by rejecting, and the keeper (towns.ts) carries on.
 
+import { nativeTownLibrary, type CityStorage } from './storage';
+import { isMiniTool } from './xhs';
+
 /** One kept town. `code` is its share code (world/save.ts), which every later version can read. */
 export interface TownEntry {
   id: string;
@@ -103,7 +106,13 @@ export function storageLibrary(storage: Pick<Storage, 'getItem' | 'setItem'>): T
 }
 
 /** The browser's library: IndexedDB, else localStorage, else memory. Never rejects. */
-export async function browserLibrary(storage: Storage | null): Promise<{ library: TownLibrary; lasting: boolean }> {
+export async function browserLibrary(storage: CityStorage | null): Promise<{ library: TownLibrary; lasting: boolean }> {
+  if (isMiniTool) {
+    const library = nativeTownLibrary();
+    if (library) return { library, lasting: true };
+    const unavailable = async (): Promise<never> => { throw new Error('小红书存档不可用'); };
+    return { library: { all: async () => [], put: unavailable, remove: unavailable }, lasting: false };
+  }
   try {
     if (typeof indexedDB !== 'undefined') return { library: indexedDbLibrary(await openDb()), lasting: true };
   } catch {

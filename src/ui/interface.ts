@@ -11,6 +11,7 @@
 // whether an edit is legal: it asks (game.edit → canApply) and shows the
 // refusal. The view is used only through TownView.
 
+import { storage } from '@/app/storage';
 import { MUSIC_VOLUME_DEFAULT, MUSIC_VOLUME_EVENT, MUSIC_VOLUME_KEY, SOUND_KEY, SOUND_VOLUME_DEFAULT, SOUND_VOLUME_EVENT, SOUND_VOLUME_KEY, readVolume, soundOn, writeVolume } from '@/life/sound/volume';
 import { maybeWelcome } from './welcome';
 import { CELL_H, columnIndex, edgeOf, inColumnBounds, key, keyX, keyY, keyZ, NO_CELL, type CellKey } from '@/core/grid';
@@ -25,9 +26,10 @@ import { createSlider, type SliderStop } from './slider';
 import type { CameraPose, Ghost, TownView } from '@/render/api';
 import { builtByHand, refused, tally, track, watchGrowth } from '@/app/analytics';
 import type { Game } from '@/app/game';
+import { isMiniTool } from '@/app/xhs';
+import { encodeTown } from '@/world/save';
 import { brushAt, copyLook, landColumn, levelSteps, lineCells, planErase, planUse, treeSwap, type ActionContext, type Plan, type ToolState } from './actions';
 import { el, iconButton, installTheme, isCoarsePointer, isPhone, PHONE_QUERY, setIcon } from './dom';
-import { icon } from './icons';
 import { createFeedback, wiggle, type Feedback } from './feedback';
 import { createFly, type FlyMode, type FlyPhase } from './fly';
 import { createGrowth, onlyStartingTrees, type Growth } from './growth';
@@ -37,12 +39,13 @@ import { findIslandForTown, kindWeights, MAY_FALL_BACK, planKind } from '@/townm
 import { findIsland } from '@/terrain/kinds';
 import { hash } from '@/core/rand';
 import { copyText, download, downloadTown, makePostcard, readTownFile, shareLink } from './files';
+import { savePostcardToAlbum, sharePostcard, showTownCode, showTownCodeImport } from './xhs-files';
 import type { GestureSink } from './gestures';
 import { createGhostPace, ghostFor, ghostForLand, ghostForRun } from './ghost';
 import { createGuide, type Guide } from './guide';
 import { clampLength, createScrollSteps, growthOf, maxLengthOf, planRun, type Run } from './length';
 import { createMarkers } from './markers';
-import { COFFEE_URL, createMenu } from './menu';
+import { createMenu } from './menu';
 import { createTownsSheet, type TownsHost } from './towns';
 import { faceZone, pickCell, type Pick } from './pick';
 import { allPieceIds, DRAWER_IDS, drawerItems, isLandTool, isMischiefTool, isToolId, paintsRuns, trayItem, type DrawerId, type ItemId } from './pieces';
@@ -472,14 +475,16 @@ export function createInterface(host: InterfaceHost): Interface {
     postcard: () => void postcard(),
     downloadTown: () => {
       track('town_downloaded');
-      downloadTown(game.world);
+      if (isMiniTool) showTownCode(encodeTown(game.world));
+      else downloadTown(game.world);
     },
     openTownFile: (file) => void openFile(file),
+    ...(isMiniTool ? { openTownCode: () => showTownCodeImport(openImportedTown) } : {}),
     sound: () => sound,
     setSound(on) {
       sound = on;
       try {
-        localStorage.setItem(SOUND_KEY, on ? 'on' : 'off');
+        storage()?.setItem(SOUND_KEY, on ? 'on' : 'off');
       } catch {
         // No storage: the choice lasts until the page closes.
       }
@@ -494,7 +499,7 @@ export function createInterface(host: InterfaceHost): Interface {
     setRaiders(on) {
       raidsOf(view.stage).auto = on;
       try {
-        localStorage.setItem(RAIDERS_KEY, on ? 'on' : 'off');
+        storage()?.setItem(RAIDERS_KEY, on ? 'on' : 'off');
       } catch {
         // No storage: the choice lasts until the page closes.
       }
@@ -509,7 +514,7 @@ export function createInterface(host: InterfaceHost): Interface {
     setRebuild(on) {
       mischiefOf(view.stage).rebuild = on;
       try {
-        localStorage.setItem(REBUILD_KEY, on ? 'on' : 'off');
+        storage()?.setItem(REBUILD_KEY, on ? 'on' : 'off');
       } catch {
         // No storage: the choice lasts until the page closes.
       }
@@ -518,13 +523,13 @@ export function createInterface(host: InterfaceHost): Interface {
   try {
     // Raiders come on their own only once the player has switched them on in the menu (off by default since
     // 2026-11-27: a raid in the middle of building got in the way). Never in a town's first minutes: src/style/raid.ts.
-    raidsOf(view.stage).auto = localStorage.getItem(RAIDERS_KEY) === 'on';
+    raidsOf(view.stage).auto = storage()?.getItem(RAIDERS_KEY) === 'on';
   } catch {
     // No storage: off.
     raidsOf(view.stage).auto = false;
   }
   try {
-    mischiefOf(view.stage).rebuild = localStorage.getItem(REBUILD_KEY) !== 'off';
+    mischiefOf(view.stage).rebuild = storage()?.getItem(REBUILD_KEY) !== 'off';
   } catch {
     // Default: on.
   }
@@ -534,13 +539,7 @@ export function createInterface(host: InterfaceHost): Interface {
   // ── the collection and the unlock moment (./unlock.ts) ─────────────────
   const page = new URLSearchParams(location.search);
   const scenarioPage = page.has('scenario');
-  const store = ((): Storage | null => {
-    try {
-      return window.localStorage;
-    } catch {
-      return null;
-    }
-  })();
+  const store = storage();
   /** Where the player's last edit was, in the town: the words for a building the dressing holds float there. */
   let handAt: Vec3 | null = null;
   const unlockNotes = createUnlockNotes(view, (id) => {
@@ -714,18 +713,6 @@ export function createInterface(host: InterfaceHost): Interface {
       keyHint(mac ? '\u2318Z' : 'Ctrl Z', t('undo')),
     ]),
   );
-  // The tip jar (Derek, 2026-11-25: the menu is too hidden; "a small icon in the corner or just link txt
-  // that says buy me a coffee"). Small and quiet, never in the way: bottom right on a wide screen, under
-  // the left buttons where the tray takes the bottom (ui.css); on a phone it is the menu's last row instead
-  // (menu.ts). Gone while flying, like everything else.
-  const coffee = el('a', {
-    class: 'lc-coffee',
-    html: icon('coffee'),
-    attrs: { href: COFFEE_URL, target: '_blank', rel: 'noopener', 'data-ui': 'coffee' },
-    on: { click: () => track('coffee_clicked', { from: 'corner' }) },
-  });
-  coffee.append(el('span', { text: t('Buy me a coffee') }));
-  root.append(coffee);
   const slots = Math.max(...DRAWER_IDS.map((d) => drawerItems(d).length));
   tray.el.style.setProperty('--lc-slots', String(slots));
   (host.parent ?? document.body).append(root);
@@ -932,7 +919,7 @@ export function createInterface(host: InterfaceHost): Interface {
   // has been changed, or after it has been shown a few times.
   let lengthHintsLeft = LENGTH_HINT_TIMES;
   try {
-    const seen = localStorage.getItem(LENGTH_HINT_KEY);
+    const seen = storage()?.getItem(LENGTH_HINT_KEY);
     lengthHintsLeft = seen === 'learned' ? 0 : Math.max(0, LENGTH_HINT_TIMES - (Number(seen) || 0));
   } catch {
     // No storage: the note shows a few times per visit.
@@ -946,7 +933,7 @@ export function createInterface(host: InterfaceHost): Interface {
   };
   const rememberLengthHint = (value: string): void => {
     try {
-      localStorage.setItem(LENGTH_HINT_KEY, value);
+      storage()?.setItem(LENGTH_HINT_KEY, value);
     } catch {
       // as above
     }
@@ -1404,6 +1391,13 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ── towns in and out ───────────────────────────────────────────────────
   const share = async (): Promise<void> => {
+    if (isMiniTool) {
+      showTownCode(encodeTown(game.world), async () => {
+        const blob = await makePostcard(canvas, host.renderNow);
+        return blob ? sharePostcard(blob) : false;
+      });
+      return;
+    }
     const link = shareLink(game.world);
     if (link === null) {
       track('town_shared', { via: 'file' });
@@ -1419,16 +1413,23 @@ export function createInterface(host: InterfaceHost): Interface {
   };
   const postcard = async (): Promise<void> => {
     const blob = await makePostcard(canvas, host.renderNow);
-    if (blob) {
-      track('postcard_saved');
-      download(blob, 'little-city-postcard.png');
-    } else feedback.toast(t('The postcard could not be made.'));
+    if (!blob) return feedback.toast(t('The postcard could not be made.'));
+    if (isMiniTool) {
+      const saved = await savePostcardToAlbum(blob);
+      feedback.toast(saved ? t('Postcard saved to your album.') : t('The postcard could not be saved to your album.'));
+      return;
+    }
+    track('postcard_saved');
+    download(blob, 'little-city-postcard.png');
+  };
+  const openImportedTown = (world: World): void => {
+    growth.stop();
+    track('town_file_opened');
+    host.openTown(world);
   };
   const openFile = async (file: File): Promise<void> => {
     const result = await readTownFile(file);
-    if (result.ok) growth.stop();
-    if (result.ok) track('town_file_opened');
-    if (result.ok) host.openTown(result.world);
+    if (result.ok) openImportedTown(result.world);
     else feedback.toast(result.reason);
   };
   const onDragOver = (e: DragEvent): void => {
@@ -1446,7 +1447,7 @@ export function createInterface(host: InterfaceHost): Interface {
   // Shaping the land: the first time a land tool is picked, one line on how it is used.
   let landHintShown = false;
   try {
-    landHintShown = localStorage.getItem(LAND_HINT_KEY) === 'seen';
+    landHintShown = storage()?.getItem(LAND_HINT_KEY) === 'seen';
   } catch {
     // No storage: the hint shows once per visit.
   }
@@ -1465,7 +1466,7 @@ export function createInterface(host: InterfaceHost): Interface {
       landHintShown = true;
       feedback.toast(landHint());
       try {
-        localStorage.setItem(LAND_HINT_KEY, 'seen');
+        storage()?.setItem(LAND_HINT_KEY, 'seen');
       } catch {
         // as above
       }

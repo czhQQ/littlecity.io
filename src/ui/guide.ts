@@ -93,47 +93,52 @@ export function createGuide(host: GuideHost): Guide {
   // ── the pages ───────────────────────────────────────────────────────────
   const cards = new Map<string, { entry: GuideEntry; card: HTMLElement }>();
   const counts = new Map<string, HTMLElement>();
-  const tick = icon('tick');
-  const stamp = icon('stamp');
-  for (const group of GROUPS) {
-    const entries = ENTRIES.filter((e) => e.group === group.id);
-    if (entries.length === 0) continue;
-    const list = el('ul', { class: 'lc-guide-list' });
-    for (const entry of entries) {
-      const collect = collectable(entry.id);
-      const card = el('li', { class: 'lc-guide-entry', attrs: { 'data-entry': entry.id, ...(collect ? { 'data-collect': '' } : {}) } }, [
-        el('img', {
-          class: 'lc-guide-picture',
-          attrs: { src: pictureUrl(entry.id), alt: '', loading: 'lazy', decoding: 'async', width: '180', height: '135', draggable: 'false' },
-        }),
-        el('div', { class: 'lc-guide-words' }, [
-          el('h4', {}, [
-            el('span', { text: t(entry.name) }),
-            collect
-              ? el('span', { class: 'lc-guide-stamp', html: stamp, title: t('You have built this'), attrs: { 'aria-label': t('you have built this') } })
-              : entry.group === 'auto'
-                ? null
-                : el('span', { class: 'lc-guide-tick', html: tick, title: t('In your town'), attrs: { 'aria-label': t('in your town') } }),
+  let pagesBuilt = false;
+  const buildPages = (): void => {
+    if (pagesBuilt) return;
+    pagesBuilt = true;
+    const tick = icon('tick');
+    const stamp = icon('stamp');
+    for (const group of GROUPS) {
+      const entries = ENTRIES.filter((e) => e.group === group.id);
+      if (entries.length === 0) continue;
+      const list = el('ul', { class: 'lc-guide-list' });
+      for (const entry of entries) {
+        const collect = collectable(entry.id);
+        const card = el('li', { class: 'lc-guide-entry', attrs: { 'data-entry': entry.id, ...(collect ? { 'data-collect': '' } : {}) } }, [
+          el('img', {
+            class: 'lc-guide-picture',
+            attrs: { src: pictureUrl(entry.id), alt: '', loading: 'lazy', decoding: 'async', width: '180', height: '135', draggable: 'false' },
+          }),
+          el('div', { class: 'lc-guide-words' }, [
+            el('h4', {}, [
+              el('span', { text: t(entry.name) }),
+              collect
+                ? el('span', { class: 'lc-guide-stamp', html: stamp, title: t('You have built this'), attrs: { 'aria-label': t('you have built this') } })
+                : entry.group === 'auto'
+                  ? null
+                  : el('span', { class: 'lc-guide-tick', html: tick, title: t('In your town'), attrs: { 'aria-label': t('in your town') } }),
+            ]),
+            entry.when ? el('p', { class: 'lc-guide-when', text: t(entry.when) }) : null,
+            el('p', { text: t(entry.how) }),
           ]),
-          entry.when ? el('p', { class: 'lc-guide-when', text: t(entry.when) }) : null,
-          el('p', { text: t(entry.how) }),
+        ]);
+        cards.set(entry.id, { entry, card });
+        list.append(card);
+      }
+      const count = el('span', { class: 'lc-guide-count' });
+      if (group.id !== 'auto') counts.set(group.id, count);
+      scroller.append(
+        el('section', { class: `lc-guide-group lc-guide-${group.id}`, attrs: { 'data-group': group.id } }, [
+          group.id === 'auto' ? null : el('h3', {}, [el('span', { text: t(group.title) }), count]),
+          list,
         ]),
-      ]);
-      cards.set(entry.id, { entry, card });
-      list.append(card);
+      );
     }
-    const count = el('span', { class: 'lc-guide-count' });
-    if (group.id !== 'auto') counts.set(group.id, count);
-    scroller.append(
-      el('section', { class: `lc-guide-group lc-guide-${group.id}`, attrs: { 'data-group': group.id } }, [
-        group.id === 'auto' ? null : el('h3', {}, [el('span', { text: t(group.title) }), count]),
-        list,
-      ]),
-    );
-  }
 
-  // Mischief (design section 13b): what each of its tools does.
-  scroller.append(mischiefGuideSection());
+    // Mischief (design section 13b): what each of its tools does.
+    scroller.append(mischiefGuideSection());
+  };
 
   // ── the ticks ───────────────────────────────────────────────────────────
   let town: TownContents | null = null;
@@ -142,6 +147,7 @@ export function createGuide(host: GuideHost): Guide {
   const found = new Set<string>();
 
   const refresh = (): void => {
+    buildPages();
     const shape = host.shape();
     if (shape !== shownShape || !town) {
       shownShape = shape;

@@ -157,6 +157,7 @@ function looksLikePhone(): boolean {
 }
 
 export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}): TownView {
+  const miniTool = import.meta.env.VITE_XHS === '1';
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: false,
@@ -1295,7 +1296,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     renderer.compile(all, camera);
     if (starting) for (const m of materials) starting.add(m);
   };
-  compile(surfaceMaterial, moverMaterial, overlayMaterial, shadeMaterial, heightMaterial, paperMaterial, ...(unpackMaterial ? [unpackMaterial] : []));
+  const startupMaterials = [surfaceMaterial, moverMaterial, shadeMaterial, heightMaterial, paperMaterial];
+  if (!miniTool) startupMaterials.push(overlayMaterial);
+  if (unpackMaterial) startupMaterials.push(unpackMaterial);
+  compile(...startupMaterials);
   queueMicrotask(() => compile(compositeMaterial, ...(halfInk ? [inkMaterial] : [])));
   /** Packed only: whether the first frame's shaders are built, asked without waiting for them. */
   const shadersReady = (): boolean => {
@@ -1319,7 +1323,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     starting = null;
     // The fly mode's are as slow: built now, in the background, not at the first tap. (Only where they can
     // be built in the background: in Firefox the town would wait behind them.)
-    if (buildsAhead) queueMicrotask(() => void view.prepareEye?.());
+    if (buildsAhead && !miniTool) queueMicrotask(() => void view.prepareEye?.());
     return true;
   };
 

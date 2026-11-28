@@ -17,6 +17,9 @@
 
 import { MUSIC_VOLUME_DEFAULT, MUSIC_VOLUME_EVENT, MUSIC_VOLUME_KEY, SOUND_EVENT, readVolume, soundOn } from '@/life/sound/volume';
 
+import { isMiniTool } from './xhs';
+import { packagedAudio } from './packaged-audio';
+
 /** The pieces' files in public/music, the first the one the game began with. */
 const PIECES = ['little-city-piano', 'little-city-piano-2', 'little-city-piano-3'];
 /** The pause between one piece and the next, seconds. */
@@ -54,12 +57,15 @@ export interface Music {
   dispose(): void;
 }
 
-export function createMusic(urls: readonly string[] = PIECES.map((name) => `${import.meta.env.BASE_URL}music/${name}.mp3`), random: () => number = Math.random): Music {
+export function createMusic(
+  urls: readonly string[] = PIECES.map((name) => `${import.meta.env.BASE_URL}music/${name}.${isMiniTool ? 'js' : 'mp3'}`),
+  random: () => number = Math.random,
+): Music {
   /** The slider's level, and the level in use: nothing while the menu's Sound switch is off. */
   let level = readVolume(MUSIC_VOLUME_KEY, MUSIC_VOLUME_DEFAULT);
   let muted = !soundOn();
   let volume = muted ? 0 : level;
-  let element: HTMLAudioElement | null = null;
+  let element: HTMLAudioElement | ReturnType<typeof packagedAudio> | null = null;
   let gain: GainNode | null = null;
   let context: AudioContext | null = null;
   let again: ReturnType<typeof setTimeout> | null = null;
@@ -105,16 +111,24 @@ export function createMusic(urls: readonly string[] = PIECES.map((name) => `${im
   const start = (): void => {
     if (element || volume <= 0 || urls.length === 0) return;
     try {
-      element = new Audio();
-      element.preload = 'auto';
-      element.src = urls[track]!;
       const Ctx = window.AudioContext;
+      if (isMiniTool && typeof Ctx !== 'function') return;
       if (typeof Ctx === 'function') {
         context = new Ctx();
         gain = context.createGain();
         gain.gain.value = 0;
-        context.createMediaElementSource(element).connect(gain).connect(context.destination);
-      } else element.volume = 0;
+        gain.connect(context.destination);
+      }
+      if (isMiniTool && context && gain) {
+        element = packagedAudio(context, gain);
+      } else {
+        const audio = new Audio();
+        audio.preload = 'auto';
+        if (context && gain) context.createMediaElementSource(audio).connect(gain);
+        else audio.volume = 0;
+        element = audio;
+      }
+      element.src = urls[track]!;
       element.addEventListener('ended', rest);
       element.addEventListener('error', failed);
     } catch {

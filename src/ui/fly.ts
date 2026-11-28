@@ -21,6 +21,7 @@
 // This file is input, the glides and the DOM. Fly mode never edits the town.
 
 import { track } from '@/app/analytics';
+import { isMiniTool } from '@/app/xhs';
 import type { CameraPose, EyePose, TownView } from '@/render/api';
 import { eyeMatchingOrbit } from '@/render/eyecam';
 import type { DressingPlan, ShapePlan } from '@/resolve/plan';
@@ -525,7 +526,7 @@ export function createFly(host: FlyHost): FlyMode {
   let preparing = false;
   let disposed = false;
   button.addEventListener('click', () => {
-    if (!touch || !view.prepareEye) return void api.enter();
+    if ((!touch && !isMiniTool) || !view.prepareEye) return void api.enter();
     if (preparing) return;
     preparing = true;
     button.classList.add('lc-busy');
@@ -536,7 +537,7 @@ export function createFly(host: FlyHost): FlyMode {
       if (!disposed) api.enter();
     });
   });
-  if (!touch && view.prepareEye && view.buildsAhead?.() !== false) {
+  if (!isMiniTool && !touch && view.prepareEye && view.buildsAhead?.() !== false) {
     const prepare = (): void => void view.prepareEye?.();
     const idle = (globalThis as { requestIdleCallback?: (fn: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     if (idle) idle(prepare, { timeout: 4000 });

@@ -10,6 +10,7 @@
 // over the other, under a third: 2026-11-24, 84 of about 160 phone players pressed Finish now, half of them
 // within four seconds.)
 
+import { storage } from '@/app/storage';
 import { t } from '@/i18n';
 import { el, iconButton } from './dom';
 
@@ -17,7 +18,7 @@ const KEY = 'lc:welcomed';
 
 function seen(): boolean {
   try {
-    return localStorage.getItem(KEY) === '1';
+    return storage()?.getItem(KEY) === '1';
   } catch {
     return false; // No storage (private mode): show it; it is one click to dismiss.
   }
@@ -25,7 +26,7 @@ function seen(): boolean {
 
 function remember(): void {
   try {
-    localStorage.setItem(KEY, '1');
+    storage()?.setItem(KEY, '1');
   } catch {
     // Nothing to do: it will show again next visit.
   }

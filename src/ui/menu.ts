@@ -14,13 +14,9 @@
 import { LANG_NAMES, LANGS, t, type Lang } from '@/i18n';
 import { ISLAND_KIND_NAMES, ISLAND_KINDS, type IslandKind } from '@/terrain/kinds';
 import { CHARACTER_NAMES, CHARACTERS, type Character } from '@/townmaker/character';
-import { el, iconButton, isPhone, setIcon } from './dom';
+import { el, iconButton, setIcon } from './dom';
 import { setDot } from './dots';
 import { icon } from './icons';
-import { track } from '@/app/analytics';
-
-/** The tip jar. On a wide screen a small link in the corner (interface.ts); on a phone, the menu's last row. */
-export const COFFEE_URL = 'https://ko-fi.com/yaoderek';
 
 /** What a choice does; a promise keeps the menu open, working, until it settles. */
 export type Work = void | Promise<unknown>;
@@ -45,6 +41,7 @@ export interface MenuActions {
   postcard(): void;
   downloadTown(): void;
   openTownFile(file: File): void;
+  openTownCode?(): void;
   /** Sound on or off; the menu shows the current state. */
   sound(): boolean;
   setSound(on: boolean): void;
@@ -295,11 +292,13 @@ export function createMenu(actions: MenuActions): Menu {
       el('div', { class: 'lc-menu-rule' }),
       ...(actions.myTowns ? [item('towns', 'towns', t('My towns'), actions.myTowns)] : []),
       item('new', 'island', t('New island'), showIslandKinds, true),
-      item('share', 'share', t('Share link'), actions.shareLink),
+      item('share', 'share', t(actions.openTownCode ? 'Share town' : 'Share link'), actions.shareLink),
       item('postcard', 'postcard', t('Postcard'), actions.postcard),
       el('div', { class: 'lc-menu-rule' }),
-      item('download', 'download', t('Save town to a file'), actions.downloadTown),
-      item('open', 'open', t('Open a town file'), () => file.click()),
+      item('download', 'download', t(actions.openTownCode ? 'Export town code' : 'Save town to a file'), actions.downloadTown),
+      actions.openTownCode
+        ? item('open', 'open', t('Import town code'), actions.openTownCode)
+        : item('open', 'open', t('Open a town file'), () => file.click()),
       el('div', { class: 'lc-menu-rule' }),
       ...(music ? [music] : []),
       sound,
@@ -308,16 +307,6 @@ export function createMenu(actions: MenuActions): Menu {
       ...(raiders ? [raiders] : []),
       ...(stats ? [stats] : []),
       ...(actions.language ? [el('div', { class: 'lc-menu-rule' }), item('language', 'language', t('Language'), showLanguages, true)] : []),
-      // Phones only: Derek, 2026-11-25, wanted it in the menu there, not on the town.
-      ...(isPhone()
-        ? [
-            el('div', { class: 'lc-menu-rule' }),
-            item('coffee', 'coffee', t('Buy me a coffee'), () => {
-              track('coffee_clicked', { from: 'menu' });
-              window.open(COFFEE_URL, '_blank', 'noopener');
-            }),
-          ]
-        : []),
     );
   };
 
