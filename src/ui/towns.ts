@@ -103,7 +103,7 @@ export function createTownsSheet(host: TownsHost, say: (text: string) => void): 
       }
     });
     const tools = el('div', { class: 'lc-town-tools' }, [
-      iconButton('download', t(isMiniTool ? 'Export town code' : 'Save to a file'), { class: 'lc-town-tool', attrs: { 'data-towns': 'download' }, on: { click: () => host.download(town.id) } }),
+      iconButton('download', isMiniTool ? t('Export town code') : t('Save to a file'), { class: 'lc-town-tool', attrs: { 'data-towns': 'download' }, on: { click: () => host.download(town.id) } }),
       here ? null : iconButton('trash', t('Delete'), { class: 'lc-town-tool', attrs: { 'data-towns': 'delete' }, on: { click: () => askDelete() } }),
     ]);
     const node = el('div', { class: `lc-town-card${here ? ' lc-town-here' : ''}`, attrs: { 'data-town': town.id } }, [

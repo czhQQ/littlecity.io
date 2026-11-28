@@ -292,10 +292,10 @@ export function createMenu(actions: MenuActions): Menu {
       el('div', { class: 'lc-menu-rule' }),
       ...(actions.myTowns ? [item('towns', 'towns', t('My towns'), actions.myTowns)] : []),
       item('new', 'island', t('New island'), showIslandKinds, true),
-      item('share', 'share', t(actions.openTownCode ? 'Share town' : 'Share link'), actions.shareLink),
+      item('share', 'share', actions.openTownCode ? t('Share town') : t('Share link'), actions.shareLink),
       item('postcard', 'postcard', t('Postcard'), actions.postcard),
       el('div', { class: 'lc-menu-rule' }),
-      item('download', 'download', t(actions.openTownCode ? 'Export town code' : 'Save town to a file'), actions.downloadTown),
+      item('download', 'download', actions.openTownCode ? t('Export town code') : t('Save town to a file'), actions.downloadTown),
       actions.openTownCode
         ? item('open', 'open', t('Import town code'), actions.openTownCode)
         : item('open', 'open', t('Open a town file'), () => file.click()),
