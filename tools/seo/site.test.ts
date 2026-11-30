@@ -5,7 +5,7 @@ import { ENTRIES } from '@/guide/entries';
 import { LANGS } from '@/i18n';
 import { homeAbout, homePages, ORIGIN, sitemap, sitePages } from './site';
 
-const index = fs.readFileSync('index.html', 'utf8');
+const index = fs.readFileSync('tests/fixtures/little-city-sandbox.html', 'utf8');
 const homes = homePages(index);
 const pages = [...homes, ...sitePages()];
 const field = (html: string, re: RegExp): string => re.exec(html)?.[1] ?? '';
