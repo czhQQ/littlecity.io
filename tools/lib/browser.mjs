@@ -12,11 +12,11 @@ const ANGLE = process.platform === 'darwin' ? 'metal' : 'swiftshader';
 const ARGS = ['--ignore-gpu-blocklist', '--enable-gpu', `--use-angle=${ANGLE}`, '--enable-unsafe-swiftshader'];
 
 export async function launchBrowser() {
-  const launch = () => chromium.launch({ headless: true, args: ARGS });
+  const launch = () => chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true, args: ARGS });
   try {
     return await launch();
   } catch (err) {
-    if (!/Executable doesn't exist|playwright install/i.test(String(err?.message))) throw err;
+    if (process.env.CHROME_PATH || !/Executable doesn't exist|playwright install/i.test(String(err?.message))) throw err;
     console.error('Playwright Chromium is missing; installing it (one time)…');
     execFileSync('npx', ['playwright', 'install', 'chromium'], { cwd: ROOT, stdio: 'inherit' });
     return await launch();

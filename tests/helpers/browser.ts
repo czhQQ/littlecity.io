@@ -59,7 +59,9 @@ export async function startApp(): Promise<App> {
     url: server.url,
     browser,
     async open(path = '/', opts = {}) {
-      const opened = (await openPage(browser, server.url + pinCalendar(path), opts)) as { page: Page; errors: string[] };
+      // The original assertions use English; language scenarios can still request their own locale.
+      const context = { locale: 'en-US', ...opts };
+      const opened = (await openPage(browser, server.url + pinCalendar(path), context)) as { page: Page; errors: string[] };
       // A page opened in a test closes when the test ends: a living town draws every frame, and the
       // pages of earlier tests left open starve the later ones of CPU and GPU (a touch stroke then
       // landed after the test had looked). A page opened in beforeAll is the file's to close.

@@ -42,6 +42,8 @@ export default mergeConfig(
           test: {
             name: 'e2e',
             environment: 'node',
+            // The original browser tools launch child servers as well as using the shared server.
+            env: { LC_SANDBOX_E2E: '1' },
             sequence: { groupOrder: 1 },
             include: ['{src,tests,scenarios,gallery,tools}/**/*.e2e.test.ts'],
             exclude: ['**/node_modules/**'],

@@ -51,13 +51,27 @@ export async function loadModule(entry) {
 }
 
 /** Starts the dev server on a free port. Returns its base URL and a close function. */
-export async function startServer() {
+export async function startServer({ legacySandbox = process.env.LC_SANDBOX_E2E === '1' } = {}) {
   for (let attempt = 0; ; attempt++) {
     const port = await freePort();
     const server = await createServer({
       root: ROOT,
       configFile,
       cacheDir,
+      publicDir: legacySandbox ? path.join(ROOT, 'public') : false,
+      plugins: legacySandbox ? [{
+        name: 'little-city-test-entry',
+        configureServer(server) {
+          server.middlewares.use((request, _response, next) => {
+            // Preserve location.pathname, query and hash for original deep links and reload tests.
+            const url = new URL(request.url || '/', 'http://localhost');
+            if (url.pathname === '/' || url.pathname === '/index.html') {
+              request.url = '/tests/fixtures/little-city-sandbox.html' + url.search;
+            }
+            next();
+          });
+        },
+      }] : [],
       logLevel: 'error',
       clearScreen: false,
       server: { host: '127.0.0.1', port, strictPort: true, hmr: false, watch: null },

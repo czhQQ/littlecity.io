@@ -14,7 +14,7 @@ declare module 'vitest' {
 }
 
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
-  const server = await startServer();
+  const server = await startServer({ legacySandbox: true });
   // Warm the module graph once (index.html and the modules it pulls in are transformed on first request).
   await fetch(server.url + '/').catch(() => undefined);
   project.provide('lcServerUrl', server.url);

@@ -1,37 +1,7 @@
-# little city
+# 港口小镇
 
-a little hand-drawn city builder. you place a few blocks, they turn into a town, and then people move in and start living there.
+基于 Little City 的手绘港口经营小游戏。玩家分配面包和苹果、完成船单，用收入修桥、扩摊，四趟航运后留下小镇合影。
 
-it's free, runs in your browser, works on your phone too.
+Node.js 22.12+ 安装依赖后，用 `npm run dev` 本地试玩，`npm run build` 生成网页版，`npm run build:xhs` 生成小红书版。小工具预览与 ZIP 位于本仓库上一级的 `交付` 目录。
 
-**[play it → littlecity.io](https://littlecity.io/?utm_source=github)**
-
-come hang out on [the discord](https://discord.gg/eGgTMmV2cr): show off your towns, report bugs, ask for things.
-
-[![a hand-drawn island town with a castle, a harbour and a lighthouse](docs/readme/welcome.jpg)](https://littlecity.io/?utm_source=github)
-
-you can fly down into it and just look around. yes, you can nuke it, they'll build it back. or hit "grow a town" and it builds a whole one for you.
-
-| ![flying through a wedding on the square](docs/readme/fly.jpg) | ![a mushroom cloud over the town](docs/readme/nuke.jpg) | ![a whole new town, grown by itself](docs/readme/grow.jpg) |
-| --- | --- | --- |
-
-there are over 80 special buildings and events to find: [the guide](https://littlecity.io/guide/) has them all. no art files for the town, every line is drawn in code.
-
-## run it
-
-the code is here, on the `main` branch of [yaoderek/littlecity.io](https://github.com/yaoderek/littlecity.io); the built site is served from its `gh-pages` branch. needs node 22.12 or newer.
-
-```sh
-git clone https://github.com/yaoderek/littlecity.io.git
-cd littlecity.io
-npm install
-npm run dev
-```
-
-`npm run check` runs the types, the lint and the tests. it's typescript and [three.js](https://threejs.org).
-
-hosting your own copy? keep the analytics key in `.env.production` so plays get counted, and link back to [littlecity.io](https://littlecity.io/).
-
-## license
-
-[MIT](LICENSE). made by [Derek Yao](https://github.com/yaoderek), with [Nano-AI](https://github.com/Nano-AI).
+Little City 原作者为 Derek Yao 和贡献者。运行时保留相应开源许可。[原作仓库](https://github.com/yaoderek/littlecity.io) · [MIT 许可](LICENSE)
