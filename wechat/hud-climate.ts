@@ -115,6 +115,7 @@ export class ClimateSlider {
       if(step>=28 || on) p.text(name,sx,y+96,10,on?ink:muted,'center',on,Math.max(25,step+2));
       c.restore();
     }
+    c.globalAlpha=1;
     this.paintedX=Math.round(thumb*dpr);
     this.paintedStop=selected;
   }

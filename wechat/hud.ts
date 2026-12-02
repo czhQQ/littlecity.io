@@ -104,7 +104,10 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
       paint.icon(icon,r.x+7,r.y+(r.h-22)/2,22);
       paint.text(label,r.x+34,r.y+r.h/2,13,ink,'left',true,r.w-40);
     } else paint.icon(icon,r.x+(r.w-24)/2,r.y+(r.h-24)/2,24);
-    ctx.restore(); hit(r,enabled ? fn : undefined);
+    ctx.restore();
+    // Some Android canvas bridges restore clipping and transforms but leave the paint alpha set.
+    if (!enabled) ctx.globalAlpha=1;
+    hit(r,enabled ? fn : undefined);
   }
   function paintStick() {
     paint.circle(stickCX,stickCY,46,'rgba(255,250,240,.78)',ink,1.6);

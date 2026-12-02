@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { cp, mkdir, readFile, readdir, writeFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tapVertexUploads } from './taptap-three.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const tapTarget = process.argv.includes('--taptap')
@@ -21,7 +22,7 @@ await mkdir(out,{recursive:true})
 const scope = `const window=GameGlobal.littleCityEnvironment,self=window,globalThis=window,document=window.document,navigator=window.navigator,performance=window.performance,AudioContext=window.AudioContext,localStorage=window.localStorage,requestAnimationFrame=window.requestAnimationFrame,cancelAnimationFrame=window.cancelAnimationFrame,queueMicrotask=fn=>Promise.resolve().then(fn);`
 await build({
   root, configFile:false, publicDir:false,
-  plugins:[{
+  plugins:[tapTarget && tapVertexUploads(),{
     name:'wechat-chinese-table',
     enforce:'pre',
     // Keep the release module ID while using the Chinese copy shipped with the native UI.

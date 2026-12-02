@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { captureHighDpi } from './visual-smoke.mjs'
 import { measureTapPerformance } from './tap-performance.mjs'
+import { checkRiverRendering, riverIsland } from './tap-render-check.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const isTapTap=process.argv.includes('--taptap')
@@ -17,6 +18,7 @@ const qa=process.env.LC_QA_REPORTS || (isTapTap?path.join(root,'验收','TapTap'
 const visual=process.argv.includes('--baseline')?'baseline':process.argv.includes('--candidate')?'candidate':null
 const controls=process.argv.includes('--controls')
 const performanceRun=isTapTap && process.argv.includes('--performance')
+const renderCheck=isTapTap && process.argv.includes('--render-check')
 const historical=performanceRun && !process.argv.includes('--fresh')
 const branding=process.argv.includes('--branding')
 const gameTitle='小小城手记'
@@ -28,13 +30,14 @@ const temp=process.env.LC_QA_TEMP || path.join(qa,'tmp')
 await mkdir(temp,{recursive:true})
 process.env.TEMP=process.env.TMP=process.env.TMPDIR=temp
 const binary=process.env.CHROME_PATH || ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync)
-const gpuArgs=performanceRun
+const gpuArgs=performanceRun || renderCheck
   ? ['--enable-gpu','--disable-software-rasterizer','--disable-gpu-shader-disk-cache',
     ...(process.platform==='win32'?['--use-angle=d3d11']:[])]
   : ['--enable-unsafe-swiftshader','--use-angle=swiftshader']
 const browser=await chromium.launch({executablePath:binary,headless:true,args:gpuArgs})
 try {
-  const device=visual||performanceRun?{width:390,height:844,dpr:3}:{width:390,height:760,dpr:controls?2:1}
+  const device=visual||performanceRun?{width:390,height:844,dpr:3}:
+    renderCheck?{width:390,height:844,dpr:2}:{width:390,height:760,dpr:controls?2:1}
   const page=await browser.newPage({viewport:{width:device.width,height:device.height},deviceScaleFactor:device.dpr})
   const faults=[], steps=[]
   page.on('pageerror',err=>faults.push(String(err)))
@@ -62,14 +65,14 @@ try {
     if(file==='favicon.ico')return route.fulfill({status:204,body:''})
     return route.fulfill({body:await readFile(path.join(out,file)),contentType:file.endsWith('webp')?'image/webp':file.endsWith('png')?'image/png':'application/octet-stream'})
   })
-  await page.addInitScript(({device, seeded, controlsTown, atlasIds, titleProbe, isTapTap})=>{
+  await page.addInitScript(({device, seeded, controlsTown, atlasIds, titleProbe, isTapTap, renderCheck})=>{
     const events={}, letters=[],icons=[],log=[],modals=[],prefWrites=[],partialReads=[]
     const prefix=isTapTap?'littlecity.tap.':'littlecity.wx.'
     let screen, hudCanvas
     let {width,height,dpr}=device
     let virtualTime=0, frameId=0
     const frames=new Map()
-    if(seeded || (controlsTown && !localStorage.getItem(prefix+'active.v1'))) {
+    if((seeded && !renderCheck) || ((controlsTown || seeded) && !localStorage.getItem(prefix+'active.v1'))) {
       // Start both builds from the same town, weather, calendar, clock and
       // number of simulated frames. GPU shader compilation may take real time.
       const id='visual-fixture'
@@ -77,8 +80,8 @@ try {
       localStorage.setItem(prefix+'active.v1',JSON.stringify({id}))
       localStorage.setItem('lc:welcomed','1')
       localStorage.setItem(prefix+'settings.v1',JSON.stringify({time:'day',season:'summer',weather:'clear',music:false,sound:false}))
-      if(seeded)Date.now=()=>1800000000000+virtualTime
     }
+    if(seeded)Date.now=()=>1800000000000+virtualTime
     const tick=()=>{
       virtualTime+=1000/30
       const batch=[...frames.values()]
@@ -184,7 +187,7 @@ try {
       menuShare(){return events.ShareAppMessage?.at(-1)?.()},
       resize(w,h,ratio){width=w;height=h;dpr=ratio;emit('WindowResize',{windowWidth:w,windowHeight:h})},
       select(label){const word=letters.findLast(v=>v.t===label);if(!word)return false;tap(word.x+2,word.y);return true}}
-  },{device,seeded:visual?fixture.code:null,controlsTown:(controls||branding||historical)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null,isTapTap})
+  },{device,seeded:renderCheck?riverIsland:visual?fixture.code:null,controlsTown:(controls||branding||historical)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null,isTapTap,renderCheck})
   async function open() {
     await page.goto('http://littlecity.test')
     await page.addScriptTag({url:'http://littlecity.test/boot.js'})
@@ -603,7 +606,12 @@ try {
         '滑条覆盖建造和飞行手势，小屏仍可操作全部刻度和飞行入口',
       ]}
   }
-  if(performanceRun) {
+  if(renderCheck) {
+    const mode=process.argv.includes('--standard-gl')?'standard':process.argv.includes('--ignore-view')?'backing':process.argv.includes('--no-readback')?'no-readback':'legacy'
+    const material=process.argv.includes('--opening-material')?'opening':process.argv.includes('--full-material')?'full':'auto'
+    await checkRiverRendering(page,qa,createHash('sha256').update(modules.city).digest('hex'),mode,material)
+    assert.deepEqual(faults,[])
+  } else if(performanceRun) {
     const metrics=await measureTapPerformance(page,device,{historical})
     assert.deepEqual(faults,[])
     const town=historical?'旧存档':'新岛'

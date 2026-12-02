@@ -102,7 +102,7 @@ export default tseslint.config(
   },
   {
     // The smoke tests run callbacks inside Playwright. Their page installs the wx host and the q test driver.
-    files: ['scripts/smoke.mjs', 'scripts/visual-smoke.mjs', 'scripts/tap-performance.mjs'],
+    files: ['scripts/smoke.mjs', 'scripts/visual-smoke.mjs', 'scripts/tap-performance.mjs', 'scripts/tap-render-check.mjs'],
     languageOptions: {
       globals: {
         window: 'readonly', document: 'readonly', localStorage: 'readonly', devicePixelRatio: 'readonly',

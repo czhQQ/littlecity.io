@@ -1,6 +1,6 @@
 # little city
 
-## 小小城手记 · TapTap 小游戏 1.0.3
+## 小小城手记 · TapTap 小游戏 1.0.4
 
 `taptap` 分支基于微信小游戏 1.0.0。原生入口在 `taptap/game.js`，建造、飞行和环境模拟复用原版 Three.js 渲染器。游戏为中文竖屏，音乐和图鉴随包提供。小镇和偏好保存在本机，可通过「小镇手册 → 分享迁移」复制小镇代码，或导入另一台设备上的小镇。
 
@@ -17,6 +17,8 @@ npm run test:taptap
 `taptap-dist/game.zip` 是小游戏包，`taptap-dist/game/` 是可导入官方调试器的工程。打包脚本首次运行会下载指定版本的 TapTap 官方打包工具，校验其 SHA-256，后续复用缓存。每次打包会逐文件校验 ZIP。可用 `TAPTAP_PYTHON` 指定 Python 3 路径。`npm run build:taptap` 可单独生成调试工程。
 
 本地回归在 Chromium WebGL 2 中加载构建后的原生入口，使用 `tap` 接口替身。`CHROME_PATH` 可指向已安装的 Chrome 或 Edge。`npm run test:taptap -- --controls` 可单独验证时间、季节和天气滑条。
+
+`npm run test:taptap -- --render-check` 会在固定空岛上实际建成河畔小镇，核对屏幕使用的 GPU 缓冲和游戏生成的顶点数据，并检查盖房及重进存档。默认模拟仅接受三参数缓冲上传的宿主，可追加 `--standard-gl`、`--ignore-view` 或 `--no-readback` 对照其他宿主行为。
 
 TapTap 首包内含全部 110 张图鉴插图和三首钢琴曲，可离线使用。插图按界面实际展示宽度导出为 240 像素，保留透明通道。背景音乐采用单声道 MP3。更新原始媒体后，可使用 Pillow 和 FFmpeg 运行 `python scripts/compact-taptap-media.py`，刷新 `taptap/media` 下的资源。[TapTap 启动优化指南](https://developer.taptap.cn/minigameapidoc/dev/tutorial/performance/launch/launch-speed/)
 
