@@ -59,14 +59,14 @@ export class Paint {
     if (row) rows.push(row);
     return rows;
   }
-  icon(id: string, x:number, y:number, size:number) {
+  icon(id: string, x:number, y:number, size:number, fallback?:string) {
     const i = icons.get(id) ?? icons.get('unknown')!;
     if (this.atlas) {
       this.ctx.drawImage(this.atlas,(i % atlasColumns)*atlasCell,Math.floor(i / atlasColumns)*atlasCell,atlasCell,atlasCell,x,y,size,size);
     } else {
       // Keep text-only controls legible while the local icon sheet decodes.
       const marks: Record<string,string> = { menu:'≡', undo:'↶', redo:'↷', close:'×', less:'−', more:'＋', guide:'册', wings:'飞', island:'岛', tune:'色' };
-      this.text(marks[id] ?? '·',x+size/2,y+size/2,Math.min(20,size*.8),muted,'center');
+      this.text(fallback ?? marks[id] ?? '·',x+size/2,y+size/2,Math.min(20,size*.8),muted,'center');
     }
   }
   clip(r:Rect) {

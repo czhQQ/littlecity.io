@@ -603,6 +603,9 @@ void main(){
 #ifdef BARE
   if (bareCut()) discard;   // Seasons: a broadleaf losing its leaves
 #endif
+#ifdef SINGLE_TOWN_OUTPUT
+  if (uTownIds) { oId = vec4(normalize(vVN).xy * 0.5 + 0.5, vId); return; }
+#endif
 
   if ((pat == 11 || pat == 40) && top) {
     // ── water: flat colour, deeper patches, a pale shallow band, little wave marks, foam at the shore.

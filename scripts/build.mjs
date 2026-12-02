@@ -80,6 +80,7 @@ for(const [name, file] of Object.entries({'Little City':'LICENSE','three.js':'no
   // Match the licence strings embedded in WeChat 1.0.0 across Git checkout modes.
   licences[name]=name==='Little City'?text.replace(/\r?\n/g,'\r\n'):text
 }
+if (tapTarget) licences['qrcode-generator'] = await readFile(from('taptap','qrcode-LICENSE.txt'),'utf8')
 await writeFile(path.join(out,'licenses.json'),JSON.stringify(licences,null,2))
 async function bytes(dir) {
   const entries=await readdir(dir,{withFileTypes:true})

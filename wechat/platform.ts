@@ -2,6 +2,7 @@ import type { Model } from './model'
 import { GAME_TITLE } from './game-title'
 import { isTapTap } from './target'
 import { hasShareboard, shareTown } from '../taptap/platform'
+import { showTownCode } from '../taptap/town-code'
 
 /** Keep asset packs optional. Simultaneous requests share one load; failures can be retried. */
 export function createPacks(wx: any) {
@@ -65,8 +66,18 @@ export function createSharing(wx:any, model:Model, photo:(card:boolean)=>string,
   const modal = (o: Record<string,unknown>) => new Promise<any>(resolve => wx.showModal({...o,success:resolve,fail:()=>resolve({cancel:true})}))
   const copy = (data:string) => new Promise<boolean>(resolve => {
     if (!wx.setClipboardData) { resolve(false); return }
-    wx.setClipboardData({data,success:()=>resolve(true),fail:()=>resolve(false)})
+    const written = wx.setClipboardData({data,success:()=>resolve(true),fail:()=>resolve(false)})
+    if (isTapTap && typeof written?.then === 'function') written.then(()=>resolve(true),()=>resolve(false))
   }).catch(()=>false)
+  async function exportCode(code:string) {
+    if (await copy(code)) {
+      notice('小镇代码已复制，可发送给朋友。')
+      return true
+    }
+    if (isTapTap) await showTownCode(wx,code,modal)
+    else notice('复制失败，请检查剪贴板权限。')
+    return false
+  }
   function card(imageUrl?:string) {
     const code=model.exportCode()
     // Short links travel as launch data. Larger towns can still travel intact via the clipboard.
@@ -87,7 +98,7 @@ export function createSharing(wx:any, model:Model, photo:(card:boolean)=>string,
   }
   return {
     modal, receive, codeShareOnly:isTapTap && !hasShareboard(wx),
-    async exportTown(){notice(await copy(model.exportCode())?'小镇代码已复制，可发送给朋友。':'复制失败，请检查剪贴板权限。')},
+    async exportTown(){await exportCode(model.exportCode())},
     async importTown(){
       // Read the clipboard only after a deliberate import gesture.
       const res = wx.getClipboardData ? await new Promise<string>(resolve => wx.getClipboardData({success:(r:any)=>resolve(r.data||''),fail:()=>resolve('')})).catch(()=>'') : ''
@@ -96,7 +107,7 @@ export function createSharing(wx:any, model:Model, photo:(card:boolean)=>string,
     },
     async share(){
       if (isTapTap) {
-        await shareTown(wx, model.exportCode(), copy, async () => {
+        await shareTown(wx, model.exportCode(), exportCode, async () => {
           const reply = await modal({title:'分享这座大城镇',content:'这座小镇需要另附完整代码。先复制代码，再通过分享面板邀请朋友。',confirmText:'继续分享'})
           return Boolean(reply.confirm)
         }, notice)

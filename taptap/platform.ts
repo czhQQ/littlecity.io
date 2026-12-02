@@ -17,29 +17,24 @@ export function hasShareboard(host: ShareHost) {
 }
 
 export async function shareTown(
-  host: ShareHost, code: string, copy: (data: string) => Promise<boolean>,
+  host: ShareHost, code: string, exportCode: (data: string) => Promise<boolean>,
   confirm: () => Promise<boolean>, notice: Notice,
 ) {
   // Keep larger saves out of launch parameters. The clipboard holds the full town.
   const fitsCard = code.length <= 1200;
-  async function copyForFriend() {
-    const copied = await copy(code);
-    notice(copied ? '小镇代码已复制，可发送给朋友。' : '复制失败，请检查剪贴板权限。');
-    return copied;
-  }
   if (!hasShareboard(host)) {
-    await copyForFriend();
+    await exportCode(code);
     return;
   }
-  if (!fitsCard && (!await confirm() || !await copyForFriend())) return;
+  if (!fitsCard && (!await confirm() || !await exportCode(code))) return;
   const opened = await new Promise<boolean>(resolve => {
     host.showShareboard!({templateId, ...(fitsCard ? {sceneParam: code} : {}),
       success: () => resolve(true), fail: () => resolve(false)});
   }).catch(() => false);
   if (!opened) {
     // A provider error should never lose a user's town or claim a share succeeded.
-    const copied = !fitsCard || await copy(code);
-    notice(copied ? '分享面板暂未打开，小镇代码已复制，可发送给朋友。' : '分享面板和剪贴板暂不可用，请稍后重试。');
+    if (fitsCard) await exportCode(code);
+    else notice('分享面板暂未打开，小镇代码已复制，可发送给朋友。');
   }
 }
 

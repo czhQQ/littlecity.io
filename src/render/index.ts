@@ -64,8 +64,7 @@ import { compositeFragment, paperFragment, screenVertex, skyFragment } from './s
 import { packOutputs, unpackFragment, usesDirect3D, type Properties } from './packed';
 import { GROUND_MAP, heightFragment, heightVertex, shadeFragment } from './shaders/ground';
 import { surfaceFragment, surfaceVertex } from './shaders/surface';
-import { openingComposite, openingSurface } from './shaders/opening';
-import { poolProbe, waitDraw } from './opening-probe';
+import { singleTownOutput } from './shaders/native-town';
 import { SLOT_AIR, SLOT_LIFTED, SLOT_WIDTH, SlotTable } from './slots';
 import { buildTerrainColumns } from '@/gen/terrain/terrain.gen';
 import { createGroundMotion } from './ground-motion';
@@ -221,20 +220,32 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // ── render targets ───────────────────────────────────────────────────────
   // Where the browser draws through Direct3D the town goes into one packed target, split afterwards into
   // the two below (./packed.ts says why). `opts.packed` is for the tests.
-  const packed = opts.packed ?? usesDirect3D(renderer.getContext());
+  const nativeTown = import.meta.env.VITE_TAPTAP === '1' && opts.outputPixelRatio !== undefined;
+  const packed = !nativeTown && (opts.packed ?? usesDirect3D(renderer.getContext()));
   // Asked once, now: a question to the graphics card waits for whatever shaders are being built.
   const gpuName = ((): string => {
     const gl = renderer.getContext();
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     return String((info && gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) ?? '');
   })();
-  /** The two pictures the page is made from, the target the town is drawn into (the same one, unless packed), and its depth. */
+  /** Draw and output targets for this backend, plus the depth read by weather and ink. */
   interface TownTarget {
     out: THREE.WebGLRenderTarget;
     draw: THREE.WebGLRenderTarget;
     depth: THREE.DepthTexture;
   }
   const townTarget = (w: number, h: number, depthType: THREE.TextureDataType): TownTarget => {
+    if (nativeTown) {
+      // Colour is where all opaque visibility is decided. Keep its D24 renderbuffer entirely
+      // independent of sampleable depth, float depth, integer colour attachments and MRT.
+      const draw = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, stencilBuffer: false,
+        minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
+      const out = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, stencilBuffer: false,
+        minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
+      const depth = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+      out.depthTexture = depth;
+      return { out, draw, depth };
+    }
     const out = new THREE.WebGLRenderTarget(w, h, {
       count: 2,
       type: THREE.UnsignedByteType,
@@ -271,16 +282,18 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     t.out.dispose();
     if (t.draw !== t.out) t.draw.dispose();
   };
-  const revz = renderer.extensions.has('EXT_clip_control');
-  // Native orbit and flight never render concurrently. Allocate their common
-  // target with the depth precision needed by flight, then clear it each pass.
+  const revz = !nativeTown && renderer.extensions.has('EXT_clip_control');
+  // Native orbit and flight never render concurrently. Both Tap passes use forward D24 depth.
   const sharedTownTarget = opts.displayPixelRatio !== undefined;
   const town = townTarget(4, 4, sharedTownTarget && revz ? THREE.FloatType : THREE.UnsignedIntType);
   const sceneRT = town.out;
-  const colorTex = sceneRT.textures[0]!;
-  const idTex = sceneRT.textures[1]!;
+  const colorOf = (target: TownTarget) => nativeTown ? target.draw.texture : target.out.textures[0]!;
+  const idsOf = (target: TownTarget) => nativeTown ? target.out.texture : target.out.textures[1]!;
+  const colorTex = colorOf(town);
+  const idTex = idsOf(town);
+  const townIds = { value: false };
   /** The town's shaders, writing whichever the town's target takes. */
-  const townPass = (fragment: string): string => (packed ? packOutputs(fragment) : fragment);
+  const townPass = (fragment: string): string => nativeTown ? singleTownOutput(fragment) : packed ? packOutputs(fragment) : fragment;
   const townFragment = townPass(surfaceFragment);
   /** The half-resolution ink mask: made the first time a level uses it. */
   let inkRT: THREE.WebGLRenderTarget | null = null;
@@ -324,6 +337,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // ── materials ────────────────────────────────────────────────────────────
   const v3 = (): { value: THREE.Vector3 } => ({ value: new THREE.Vector3() });
   const surfaceUniforms = {
+    uTownIds: townIds,
     uSlots: { value: slotTex as THREE.Texture },
     uWind: { value: windTex as THREE.Texture },
     uTime: { value: 0 },
@@ -485,6 +499,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     blending: THREE.NoBlending,
   });
   const paperUniforms = {
+    uTownIds: townIds,
     uPaper: v3(),
     uInk: v3(),
     uEye: v3(),
@@ -618,6 +633,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // Made the first time someone flies; the builder never compiles them. Each is its builder twin with
   // PERSP defined, so the builder's own shaders are not changed by a single token.
   const skyUniforms = {
+    uTownIds: townIds,
     uPaper: paperUniforms.uPaper,
     uInk: paperUniforms.uInk,
     uSeaWash: v3(),
@@ -684,28 +700,6 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   const perspCamera = new THREE.PerspectiveCamera(60, 1, 0.01, 100);
   perspCamera.matrixAutoUpdate = false;
 
-  const fastTap = import.meta.env.VITE_TAPTAP === '1' && opts.outputPixelRatio !== undefined;
-  type CameraMode = 'orbit' | 'fly';
-  function openingMaterials(mode: CameraMode) {
-    const movingSurface = (movers: boolean, cap = false) => new THREE.RawShaderMaterial({
-      glslVersion: THREE.GLSL3, vertexShader: surfaceVertex, fragmentShader: townPass(openingSurface),
-      defines: mode === 'fly' ? { PERSP: 1, ...(revz ? { REVZ: 1 } : {}) } : {},
-      uniforms: { ...surfaceUniforms, uOpeningMovers: { value: movers ? 1 : 0 }, uOpeningCap: { value: cap ? 1 : 0 } },
-      side: cap ? THREE.BackSide : THREE.FrontSide,
-    });
-    return { surface: movingSurface(false), movers: movingSurface(true), cap: movingSurface(true, true) };
-  }
-  const opening = fastTap ? {
-    orbit: openingMaterials('orbit'), fly: openingMaterials('fly'),
-    post: new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: screenVertex,
-      fragmentShader: openingComposite, uniforms: compositeUniforms, depthTest: false, depthWrite: false }),
-  } : null;
-  const detail: Record<CameraMode, 'opening' | 'linking' | 'ready'> = { orbit: 'opening', fly: 'opening' };
-  const parallelDetail = opening !== null && renderer.extensions.has('KHR_parallel_shader_compile');
-  let detailSince = -Infinity;
-  let disposed = false;
-  const simple = () => opening && detail[wearing] !== 'ready' ? opening[wearing] : null;
-
   // ── scenes ───────────────────────────────────────────────────────────────
   const screenGeometry = new THREE.BufferGeometry();
   screenGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
@@ -717,7 +711,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   const scene = new THREE.Scene();
   const overlayScene = new THREE.Scene();
   const paperMesh = screenMesh(paperMaterial);
-  paperMesh.renderOrder = -1;
+  paperMesh.renderOrder = -2;
   scene.add(paperMesh);
   const postScene = new THREE.Scene();
   const postMesh = screenMesh(compositeMaterial);
@@ -762,7 +756,16 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     overlayScene.add(p.overlay);
     return p;
   };
-  for (const c of allChunks()) chunkPools.set(`${c.cx}:${c.cz}`, addPool(true));
+  const terrainPools = new Map<string, PoolMesh>();
+  for (const c of allChunks()) {
+    const key = `${c.cx}:${c.cz}`;
+    chunkPools.set(key, addPool(true));
+    if (nativeTown) {
+      const terrain = addPool(true);
+      terrain.mesh.renderOrder = -1;
+      terrainPools.set(key, terrain);
+    }
+  }
   const dynamic = addPool(false);
   // Actors and spawned things (people, birds, boats, smoke) move every frame. They live in a pool of
   // their own that is left out of the grounding picture, so their moving never makes it redraw.
@@ -791,7 +794,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   };
   const ghostScene = new THREE.Scene().add(dynamic.addView(ghostMaterial));
   const ghostPostScene = new THREE.Scene().add(screenMesh(ghostComposite));
-  const allPools = [...chunkPools.values(), dynamic, ...moverPools];
+  const allPools = [...terrainPools.values(), ...chunkPools.values(), dynamic, ...moverPools];
   // The debug handle on the moving things' pool (tools): vertices drawn, and how many of them are retired.
   debugHandles.__lcMovers = movers.pool;
   const chunkKeyOf = (x: number, z: number): string => `${Math.floor(x / CHUNK)}:${Math.floor(z / CHUNK)}`;
@@ -882,15 +885,14 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
    */
   const dress = (): void => {
     const m = wearing === 'fly' ? perspMaterials() : null;
-    const early = simple();
     for (const p of allPools) {
-      p.mesh.material = p === movers || p === haze ? (early?.movers ?? m?.movers ?? moverMaterial)
-        : (early?.surface ?? (bareOn ? m?.bare ?? bareMaterial : m?.surface ?? surfaceMaterial));
+      p.mesh.material = p === movers || p === haze ? (m?.movers ?? moverMaterial)
+        : (bareOn ? m?.bare ?? bareMaterial : m?.surface ?? surfaceMaterial);
       p.overlay.material = m?.overlay ?? overlayMaterial;
     }
-    for (const c of moverCaps) c.material = early?.cap ?? m?.cap ?? capMaterial;
+    for (const c of moverCaps) c.material = m?.cap ?? capMaterial;
     paperMesh.material = m?.sky ?? paperMaterial;
-    postMesh.material = early ? opening!.post : m?.composite ?? compositeMaterial;
+    postMesh.material = m?.composite ?? compositeMaterial;
     inkMesh.material = m?.ink ?? inkMaterial;
     precip.perspective(m ? { PERSP: 1, ...(revz ? { REVZ: 1 } : {}) } : null);
   };
@@ -899,8 +901,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     wearing = mode;
     dress();
     const rt = mode === 'fly' ? eyeTarget() : town;
-    compositeUniforms.tColor.value = rt.out.textures[0]!;
-    compositeUniforms.tId.value = rt.out.textures[1]!;
+    compositeUniforms.tColor.value = colorOf(rt);
+    compositeUniforms.tId.value = idsOf(rt);
     compositeUniforms.tDepth.value = rt.depth;
     surfaceUniforms.tDepth.value = rt.depth;
   };
@@ -940,6 +942,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   const dropAll = (): void => {
     groundMotion.clear();
     for (const p of chunkPools.values()) p.pool.clear();
+    for (const p of terrainPools.values()) p.pool.clear();
     for (const d of structures.values()) {
       d.alive = false;
       slots.release(d.slot);
@@ -1090,7 +1093,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
         spent.layers += performance.now() - t;
         if (!out) continue;
         spent.vertices += out.mesh.position.length / 3;
-        chunkPools.get(k)!.pool.put(id, hash, out.mesh, 0, 'layer');
+        const pools = nativeTown && layer.layer === 'terrain' ? terrainPools : chunkPools;
+        pools.get(k)!.pool.put(id, hash, out.mesh, 0, 'layer');
         setAnchors(old?.anchors, out.anchors);
         layers.set(id, { hash, anchors: out.anchors });
       }
@@ -1384,9 +1388,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   //
   // Packed (Direct3D): the driver takes seconds over them, in the background, and nothing is drawn until
   // they are done, so the page stays alive meanwhile instead of freezing in its first frame (`starting`).
-  let starting: Set<THREE.Material> | null = packed ? new Set() : null;
+  let starting: Set<THREE.Material> | null = packed || nativeTown ? new Set() : null;
+  let firstTownPainted = false;
   /** Whether shaders are worth building before they are needed: not where each one stops the page (api.ts). */
-  const buildsAhead = !packed || renderer.extensions.has('KHR_parallel_shader_compile');
+  const buildsAhead = (!packed && !nativeTown) || renderer.extensions.has('KHR_parallel_shader_compile');
   let startFence: WebGLSync | null = null;
   const compile = (...materials: THREE.Material[]): void => {
     const all = new THREE.Scene();
@@ -1394,19 +1399,19 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     renderer.compile(all, camera);
     if (starting) for (const m of materials) starting.add(m);
   };
-  if (opening) dress();
-  const startupMaterials = [opening?.orbit.surface ?? surfaceMaterial, opening?.orbit.movers ?? moverMaterial, shadeMaterial, heightMaterial, paperMaterial];
+  const startupMaterials = [surfaceMaterial, moverMaterial, shadeMaterial, heightMaterial, paperMaterial];
   if (!miniTool) startupMaterials.push(overlayMaterial);
   if (unpackMaterial) startupMaterials.push(unpackMaterial);
   // Tap's render size is fixed before the view is created. Submit its final pass before the CPU
   // starts generating the island so the driver can link the shader while the meshes are built.
-  if (opening) {
-    startupMaterials.push(opening.post);
+  if (nativeTown) {
+    startupMaterials.push(compositeMaterial);
+    if (halfInk) startupMaterials.push(inkMaterial);
     if (pageTarget && copyPage) startupMaterials.push(copyPage);
   }
   compile(...startupMaterials);
-  if (!opening) queueMicrotask(() => compile(compositeMaterial, ...(halfInk ? [inkMaterial] : [])));
-  /** Packed only: whether the first frame's shaders are built, asked without waiting for them. */
+  if (!nativeTown) queueMicrotask(() => compile(compositeMaterial, ...(halfInk ? [inkMaterial] : [])));
+  /** Poll the first frame's programs without blocking hosts that expose parallel shader compilation. */
   const shadersReady = (): boolean => {
     if (!starting) return true;
     const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -1415,7 +1420,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       const program = known.get(m).currentProgram;
       if (program && !program.isReady()) return false;
     }
-    if (!renderer.extensions.has('KHR_parallel_shader_compile')) {
+    if (!nativeTown && !renderer.extensions.has('KHR_parallel_shader_compile')) {
       // Firefox cannot say whether a program is built. A fence after the last of them is passed when they are.
       if (!startFence) {
         startFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1434,72 +1439,6 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
 
   let drawCalls = 0;
   let triangles = 0;
-
-  // Only start the detailed links after this town has really been drawn. With parallel linking
-  // issue them together. Three defers reflecting uniforms and attributes to first use, so finish
-  // each program's reflection on its own turn before promoting the visible scene.
-  let detailQueue = Promise.resolve();
-  const nextTask = () => new Promise<void>((done) => setTimeout(done, 16));
-  let fingerDown = false, lastTouch = -Infinity;
-  const idleHand = async () => {
-    while (!disposed && (fingerDown || performance.now() - lastTouch < 650)) await nextTask();
-  };
-  function prepareDetail(mode: CameraMode): void {
-    // Some native WebGL drivers only expose blocking compilation. Keep their fully playable
-    // lightweight materials rather than stopping an in-progress touch for a multi-second link.
-    if (!parallelDetail || detail[mode] !== 'opening') return;
-    detail[mode] = 'linking';
-    detailQueue = detailQueue.then(async () => {
-      const m = mode === 'fly' ? perspMaterials() : null;
-      const post = m?.composite ?? compositeMaterial;
-      const materials = [m?.surface ?? surfaceMaterial, m?.movers ?? moverMaterial, post];
-      if (halfInk) materials.push(m?.ink ?? inkMaterial);
-      if (bareOn) materials.push(m?.bare ?? bareMaterial);
-      await nextTask();
-      if (disposed) return;
-      const eye = mode === 'fly' ? perspCamera : camera;
-      const props = (renderer as unknown as { properties: Properties }).properties;
-      await renderer.compileAsync(new THREE.Scene().add(...materials.map(screenMesh)), eye);
-      if (disposed) return;
-      const tile = townTarget(1, 1, mode === 'fly' && revz ? THREE.FloatType : THREE.UnsignedIntType);
-      const page = new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.NoColorSpace });
-      const geometry = poolProbe();
-      try {
-        for (const material of materials) {
-          await nextTask();
-          await idleHand();
-          if (disposed) return;
-          props.get(material).currentProgram?.getUniforms();
-          const pagePass = material === post || material === inkMaterial || material === m?.ink;
-          const mesh = new THREE.Mesh(pagePass ? screenGeometry : geometry, material);
-          mesh.frustumCulled = false;
-          const previous = renderer.getRenderTarget();
-          try {
-            renderer.setRenderTarget(pagePass ? page : tile.draw);
-            renderer.render(new THREE.Scene().add(mesh), postCamera);
-          } finally { renderer.setRenderTarget(previous); }
-          await waitDraw(renderer.getContext() as WebGL2RenderingContext, () => disposed);
-        }
-      } finally {
-        geometry.dispose();
-        page.dispose();
-        disposeTarget(tile);
-      }
-      // A player can switch to winter while linking.
-      const bare = m?.bare ?? bareMaterial;
-      if (bareOn && !materials.includes(bare) && !disposed) {
-        await renderer.compileAsync(new THREE.Scene().add(screenMesh(bare)), eye);
-        props.get(bare).currentProgram?.getUniforms();
-      }
-      await idleHand();
-      if (disposed) return;
-      detail[mode] = 'ready';
-      if (wearing === mode) {
-        detailSince = performance.now();
-        dress();
-      }
-    }).catch((error) => { if (!disposed) console.warn('Could not prepare detailed town materials', error); });
-  }
 
   const view: TownView = {
     canvas,
@@ -1710,15 +1649,12 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       return buildsAhead;
     },
     started() {
-      return starting === null;
+      return starting === null && (!nativeTown || firstTownPainted);
     },
-    detailReady() { return !opening || detail[wearing] === 'ready'; },
-    touchActive(down) {
-      if (parallelDetail && detail[wearing] !== 'ready') { fingerDown = down; lastTouch = performance.now(); }
-    },
+    detailReady() { return !nativeTown || firstTownPainted; },
     render(signals: Signals) {
-      // Packed: nothing is drawn, and nothing waited for, until the first frame's shaders are built.
-      if (!shadersReady()) return;
+      // Stay covered until the complete first town and its shader programs are available.
+      if (!shadersReady() || (nativeTown && !firstTownPainted && (!shape || !dressing))) return;
       // A style value changed (the tuning panel, the gallery's sliders): redraw the town with it,
       // whether or not anyone calls setTown again.
       if (shape && styleVersion() !== seenStyle) {
@@ -1779,9 +1715,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       su.uCamUp.value.set(...frame.up);
       su.uZOrigin.value.set(...frame.target);
       su.uZAxis.value.set(...frame.forward).multiplyScalar(2 / (CAMERA_FAR - CAMERA_NEAR));
-      const inkGain = Math.min(1, Math.max(0, (performance.now() - detailSince) / 250));
-      su.uPencil.value = LOOK.pencil * inkGain;
-      su.uHatch.value = LOOK.hatch * inkGain;
+      su.uPencil.value = LOOK.pencil;
+      su.uHatch.value = LOOK.hatch;
       su.uHatchSpacing.value = LOOK.hatchSpacing;
       su.uGlow.value = grade.glow;
       su.uCanvas.value.set(pageWidth, pageHeight);
@@ -1845,9 +1780,9 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       cu.uInner.value = inner / Math.max(1e-3, outline);
       cu.uDepthT.value = LOOK.inkDepth;
       cu.uWeights.value.set(LOOK.inkSilhouette, LOOK.inkSeam * detail, LOOK.inkCrease * detail);
-      cu.uWobble.value = LOOK.wobble * inkGain;
+      cu.uWobble.value = LOOK.wobble;
       cu.uBoil.value = LOOK.boil;
-      cu.uPaperAmt.value = LOOK.paper * inkGain;
+      cu.uPaperAmt.value = LOOK.paper;
       cu.uInk.value.set(...grade.ink);
       cu.uTint.value.set(...grade.tint);
       cu.uLift.value.set(...grade.lift);
@@ -1913,7 +1848,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
         inkUniforms.uPR.value = pixelRatio / 2;
       }
 
-      if (!spentOnSeen) drawSeen(seenBudget);
+      if (nativeTown && !firstTownPainted) drawSeen();
+      else if (!spentOnSeen) drawSeen(seenBudget);
       spentOnSeen = false;
       updateWind(signals);
       if (slots.generation !== slotGeneration) {
@@ -1986,13 +1922,22 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       renderer.clear(true, true, false);
       renderer.render(scene, eyeCamera);
       if (reversed) depthBuffer.setReversed(false);
-      if (unpackScene) {
+      if (nativeTown) {
+        // The pen, weather and ghosts read IDs and depth from this separate ordinary RGBA8 pass.
+        // Even a driver losing its sampleable depth attachment cannot paint the land over the town.
+        townIds.value = true;
+        try {
+          renderer.setRenderTarget(target.out);
+          renderer.clear(true, true, false);
+          renderer.render(scene, eyeCamera);
+        } finally { townIds.value = false; }
+      } else if (unpackScene) {
         unpackUniforms.tPacked.value = target.draw.texture;
         renderer.setRenderTarget(target.out);
         renderer.render(unpackScene, postCamera);
       }
       mark('town');
-      if (halfInk && !simple()) {
+      if (halfInk) {
         renderer.setRenderTarget(inkTarget());
         renderer.render(inkScene, postCamera);
         mark('ink');
@@ -2032,7 +1977,14 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       }
       drawCalls = renderer.info.render.calls;
       triangles = renderer.info.render.triangles;
-      prepareDetail(wearing);
+      if (nativeTown && !firstTownPainted && pending.size === 0) {
+        // Keep the loading cover until the driver finishes the first full town draw, including
+        // hosts without parallel shader linking and drivers specializing the first real draw.
+        const gl = renderer.getContext();
+        if (typeof gl.finish === 'function') gl.finish();
+        else gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        firstTownPainted = gl.isContextLost?.() !== true;
+      }
     },
 
     stats(): ViewStats {
@@ -2041,11 +1993,6 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     pending: () => pending.size,
 
     dispose() {
-      disposed = true;
-      if (opening) {
-        for (const mats of [opening.orbit, opening.fly]) for (const material of Object.values(mats)) material.dispose();
-        opening.post.dispose();
-      }
       clearGhost();
       for (const p of allPools) p.dispose();
       for (const d of structures.values()) d.alive = false;

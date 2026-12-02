@@ -9,7 +9,7 @@ export const riverIsland = 'TEMFXC6dtI9GXyz1AelKYMmj6ywezpZp4T1XjoP4U09-6Mhqalgj
 export async function checkRiverRendering(page, folder, citySha256, mode, material) {
   await page.addInitScript(({mode,material}) => {
     const gl = window.WebGL2RenderingContext.prototype
-    if (material === 'opening') {
+    if (material === 'no-parallel') {
       const getExtension = gl.getExtension
       gl.getExtension = function(name) {
         return name === 'KHR_parallel_shader_compile' ? null : getExtension.call(this,name)
@@ -135,7 +135,7 @@ export async function checkRiverRendering(page, folder, citySha256, mode, materi
       detailed:view.detailReady(), parallelShaders:!!ctx.getExtension('KHR_parallel_shader_compile')}
   })
   const profile = {standard:'完整WebGL2',legacy:'三参数缓冲上传',backing:'忽略视图偏移', 'no-readback':'无原生回读'}[mode] +
-    (material === 'opening' ? '-轻材质' : material === 'full' ? '-完整材质' : '')
+    (material === 'no-parallel' ? '-无并行编译' : material === 'full' ? '-完整材质' : '')
   for (const [key, label] of [['actual','游戏画面'],['reference','几何校正参照']]) {
     const file = path.join(folder,profile+'-'+label+'.png')
     await writeFile(file,Buffer.from(result[key].split(',')[1],'base64'))
@@ -146,8 +146,8 @@ export async function checkRiverRendering(page, folder, citySha256, mode, materi
   console.log(JSON.stringify(report))
   assert.deepEqual([result.seed,result.blocks,result.floors,result.edges],[744441487,273,256,23])
   assert.ok(result.palette>50,'A visible town must be drawn')
-  if (material === 'opening') assert.ok(!result.detailed && !result.parallelShaders)
-  if (material === 'full') assert.ok(result.detailed)
+  if (material === 'no-parallel') assert.equal(result.parallelShaders,false)
+  assert.equal(result.detailed,true,'A fully shaded town must be visible on either shader compilation path')
   assert.ok(result.writes>50 && result.buffers>0,'The town must exercise live GPU updates')
   assert.equal(result.unequalBytes,0,'The displayed GPU geometry must contain the generated vertex bytes')
   assert.equal(result.unequalPixels,0,'Re-uploading the intended geometry must preserve each RGBA pixel')
@@ -202,6 +202,14 @@ export async function checkRiverRendering(page, folder, citySha256, mode, materi
   assert.deepEqual(loaded.world,saved.world,'The renderer must reopen the edited river town')
   assert.ok(loaded.triangles>10000,'Saved town must render on reopening')
   await page.screenshot({path:path.join(folder,profile+'-重进存档.png')})
+  const depthFault = process.argv.includes('--broken-texture-depth') ? 'texture' : process.argv.includes('--broken-mrt-depth') ? 'mrt' : null
+  if (process.argv.includes('--house-visibility') || depthFault) {
+    const { checkHouseVisibility,assertHouseVisibility } = await import('./tap-house-visibility.mjs')
+    const label = profile+({'mrt':'-多附件深度失效','texture':'-可采样深度失效'}[depthFault] || '-正常深度')
+    report.houseVisibility = await checkHouseVisibility(page,folder,label,loaded.code,depthFault,citySha256)
+    await writeFile(path.join(folder,profile+'.json'),JSON.stringify(report,null,2)+'\n')
+    assertHouseVisibility(report.houseVisibility)
+  }
   await page.evaluate(() => {
     const view=window.GameGlobal.littleCityEnvironment.__lc.view
     view.zoomBy(1.8,145,385)

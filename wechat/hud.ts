@@ -3,6 +3,7 @@ import { growthOf, maxLengthOf } from '@/ui/length';
 import { GAME_TITLE } from './game-title';
 import { Paint, clamp, inside, ink, muted, paper, line, leaf, type Rect, type HudUpdate } from './hud-paint';
 import { ClimateSlider, climateButtons, type ClimateMode } from './hud-climate';
+import { isTapTap } from './target';
 import {
   drawers, defaultState, islandTypes, settings, styleNames, swatchColors, toolNames, toolTips, toolsIn, townTypes,
   type Action, type HudGuide, type HudState, type HudViewport,
@@ -140,25 +141,36 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     paint.text(townName,labelX,menuY+28,11,muted,'left',false,labelWidth);
     hit(menu,()=>open('menu'));
     const under = Math.max(menuY+46,capsule?.bottom ? capsule.bottom+7 : 0);
-    const buttonW = Math.min(94,(available-12)/3), buttonH = 44;
+    const gap = isTapTap ? 1 : 6, buttonH = 44;
+    const buttonW = Math.min(isTapTap ? 44 : 94,(available-2*gap)/3);
+    const climateWidth = 3*buttonW+2*gap;
     anchors=[];
     if (!page()) {
+      // A shared card and three icon-only controls, as in the original corner toolbar.
+      // The card is slimmer than the 44px hit area above and below each icon.
+      if (isTapTap) paint.panel({x:left,y:under+5,w:climateWidth,h:34},10);
       for (const [i,[mode,label]] of climateButtons.entries()) {
-        const r={x:left+i*(buttonW+6),y:under,w:buttonW,h:buttonH};
+        const r={x:left+i*(buttonW+gap),y:under,w:buttonW,h:buttonH};
         anchors.push({mode,rect:r});
-        paint.panel(r,10);
-        if(climate.mode===mode) paint.box(r,'#ffedbc',ink,10,1.7);
-        const compact=buttonW<76, ix=compact?4:7, tx=compact?27:35;
-        paint.icon(mode+'-'+state[mode],r.x+ix,r.y+(compact?12:10),compact?20:24);
-        paint.text(label,r.x+tx,r.y+13,12,muted,'left',false,r.w-tx-3);
-        paint.text(choiceName(mode,state[mode]),r.x+tx,r.y+30,12,ink,'left',true,r.w-tx-3);
+        if (isTapTap) {
+          if (climate.mode===mode) paint.box({x:r.x+3,y:r.y+7,w:r.w-6,h:30},'#ffedbc','',8);
+          paint.icon(mode+'-'+state[mode],r.x+(r.w-27)/2,r.y+(r.h-27)/2,27,
+            mode==='time'?'◷':mode==='season'?'❀':'☁');
+        } else {
+          paint.panel(r,10);
+          if(climate.mode===mode) paint.box(r,'#ffedbc',ink,10,1.7);
+          const compact=buttonW<76, ix=compact?4:7, tx=compact?27:35;
+          paint.icon(mode+'-'+state[mode],r.x+ix,r.y+(compact?12:10),compact?20:24);
+          paint.text(label,r.x+tx,r.y+13,12,muted,'left',false,r.w-tx-3);
+          paint.text(choiceName(mode,state[mode]),r.x+tx,r.y+30,12,ink,'left',true,r.w-tx-3);
+        }
         hit(r,()=>toggleClimate(mode));
       }
     }
     // A long town name can push the resident count off the first row. It
     // shares this spare space with the return button used in flight mode.
     const afterControls = (w:number) => {
-      const next=left+3*(buttonW+6);
+      const next=left+climateWidth+6;
       return right-next>=w ? {x:next,y:under} : {x:left,y:under+buttonH+7};
     };
     let contentBottom=under+buttonH;

@@ -148,7 +148,7 @@ try {
       getWindowInfo:()=>({windowWidth:width,windowHeight:height,screenWidth:width,screenHeight:height,pixelRatio:dpr,safeArea:{top:25,bottom:height-20,left:0,right:width}}),
       getMenuButtonBoundingClientRect:()=>({left:width-100,right:width-12,top:30,bottom:62}),
       createCanvas:()=>{const c=document.createElement('canvas');if(!screen){screen=c;c.width=width;c.height=height;document.body.append(c)}
-        c.toTempFilePathSync=()=>{log.push('photo');return c.toDataURL('image/jpeg')};return c},
+        c.toTempFilePathSync=options=>{log.push('photo');return c.toDataURL(options?.fileType==='png'?'image/png':'image/jpeg')};return c},
       createOffscreenCanvas:({width:w,height:h}={})=>{const c=document.createElement('canvas');if(w)c.width=w;if(h)c.height=h;return c},createImage:()=>new Image(),
       getStorageSync:k=>localStorage.getItem(k)||'', setStorageSync:(k,v)=>{
         if(controlsTown && k===prefix+'settings.v1')prefWrites.push(v)
@@ -157,6 +157,8 @@ try {
       showLoading:()=>log.push('loading'),hideLoading:()=>log.push('loaded'),
       setPreferredFramesPerSecond:fps=>log.push('fps:'+fps),
       showModal:o=>{modals.push(o.title);if(o.title==='隐私政策')q.privacyNotice=o.content
+        else if(o.title==='分享小镇代码')o.success?.(q.wantCodeText?{cancel:true}:{confirm:true})
+        else if(o.title==='长按全选并复制'){q.manualCode=o.content;o.success?.({confirm:true,content:'edited preview'})}
         else if(['收到一座小镇','分享这座大城镇'].includes(o.title))o.success?.({confirm:true})
         else if(o.editable)o.success?.({confirm:true,content:q.input??o.content})},
       getLaunchOptionsSync:()=>({}),
@@ -256,6 +258,12 @@ try {
   async function checkBranding() {
     await open()
     const checks=[],shares=[]
+    // The historical fixture and a freshly exported town can encode the same world differently.
+    const {runnerImport}=await import('vite')
+    const {module:{decodeTown,encodeTown}}=await runnerImport(path.join(root,'src/world/save.ts'),{resolve:{alias:{'@':path.join(root,'src')}}})
+    const original=decodeTown(fixture.code)
+    assert.equal(original.ok,true)
+    const expectedCode=encodeTown(original.world)
     async function assertVisible(scene,subtitle) {
       const info=await page.evaluate(({gameTitle,subtitle})=>{
         // A sheet draws over the home bar. Read the lettering next to the
@@ -293,10 +301,12 @@ try {
         await receiveSharedTown()
         await page.waitForFunction(initial=>!q.letters.some(w=>w.t===initial) && q.letters.some(w=>w.t==='建造'),initialName)
       }
-      const town=(await state())[0].name
+      const saved=(await state())[0],town=saved.name
+      assert.deepEqual(decodeTown(saved.code),original,'当前小镇及导入副本应保留历史存档的完整世界')
       if(width===320)assert.notEqual(town,initialName,'导入副本后应使用新的实际镇名')
       await assertVisible(width+' 建造',town)
-      await click('天气')
+      if(isTapTap) await tapIcon('weather-clear')
+      else await click('天气')
       assert.ok((await words()).includes('雷雨'))
       await assertVisible(width+' 天气滑条',town)
       await tap(width/2,285)
@@ -313,7 +323,7 @@ try {
       await click('分享迁移')
       await assertVisible(width+' 分享面板','分享与迁移')
       if(isTapTap) {
-        shares.push({width,town,mode:await checkTapSharing((await state())[0].code)})
+        shares.push({width,town,mode:await checkTapSharing(expectedCode)})
         continue
       }
       await page.evaluate(()=>{q.card=null})
@@ -400,35 +410,63 @@ try {
       return x
     }
     async function mainButtons(expected) {
-      const {icons,header,menu,w,h}=await page.evaluate(()=>({
+      const {icons,header,menu,safe,w,h}=await page.evaluate(()=>({
         icons:q.icons.filter(i=>/^(time|season|weather)-/.test(i.id)),header:q.letters.map(v=>v.t),
-        menu:q.host.getMenuButtonBoundingClientRect(),w:q.host.getWindowInfo().windowWidth,h:q.host.getWindowInfo().windowHeight
+        menu:q.host.getMenuButtonBoundingClientRect(),safe:q.host.getWindowInfo().safeArea,
+        w:q.host.getWindowInfo().windowWidth,h:q.host.getWindowInfo().windowHeight
       }))
       assert.deepEqual(icons.map(v=>v.id),modes.map(m=>m.key+'-'+expected[m.key]))
       for(const [i,m] of modes.entries()) {
         const p=icons[i]
-        assert.ok(header.includes(m.name) && p.x>p.w/2 && p.x+p.w/2<w && p.y-p.h/2>menu.bottom && p.y+p.h/2<h-20)
+        assert.equal(header.includes(m.name),!isTapTap)
+        assert.ok(p.x>p.w/2 && p.x+p.w/2<w && p.y-p.h/2>menu.bottom && p.y+p.h/2<h-20)
+        if(isTapTap) {
+          assert.equal(p.w,27)
+          assert.ok(p.x-22>=safe.left && p.x+22<=safe.right && p.y-22>=Math.max(safe.top,menu.bottom) && p.y+22<=safe.bottom)
+          if(i)assert.equal(p.x-icons[i-1].x,45)
+        }
         if(i)assert.ok(p.x-icons[i-1].x>37,'入口点击区域分开')
       }
-      return {width:w,height:h,buttons:icons.map(({id,x,y})=>({id,x,y}))}
+      return {width:w,height:h,buttons:icons.map(({id,x,y,w,h})=>({id,x,y,w,h}))}
+    }
+    async function checkClimateHitAreas(layout) {
+      if(!isTapTap)return
+      for(const [i,p] of layout.buttons.entries()) {
+        // Half a logical pixel inside each corner of the 44px touch area, outside the visible card.
+        for(const dy of [-21.5,21.5]) {
+          await tap(p.x-21.5,p.y+dy)
+          await rail(modes[i])
+          await tap(p.x+21.5,p.y+dy)
+          assert.ok(await closed(),modes[i].name+'图标边缘可收起同一滑条')
+        }
+      }
     }
     const evidence=[]
     const townBuffers=()=>page.evaluate(()=>{
-        const env=GameGlobal.littleCityEnvironment, renderer=env.__lcRenderer
-        const bind=renderer.setRenderTarget, town=[]
-        renderer.setRenderTarget=function(target,...args) {
-          if(target?.textures.length===2) town.push({width:target.width,height:target.height,id:target.texture.uuid})
-          return bind.call(this,target,...args)
-        }
-        try { env.__lc.view.render(q.signals) } finally { renderer.setRenderTarget=bind }
-        return {town,screen:[q.screen.width,q.screen.height],hud:[q.hud.width,q.hud.height]}
+      const env=GameGlobal.littleCityEnvironment, renderer=env.__lcRenderer
+      const render=renderer.render,passes=[]
+      renderer.render=function(scene,camera,...args) {
+        passes.push({scene,camera,target:this.getRenderTarget()})
+        return render.call(this,scene,camera,...args)
+      }
+      try { env.__lc.view.render(q.signals) } finally { renderer.render=render }
+      // Tap renders colour and object IDs consecutively with the same scene and camera.
+      const second=passes.findIndex((v,i)=>i>0 && v.target && passes[i-1].target &&
+        v.scene===passes[i-1].scene && v.camera===passes[i-1].camera && v.target!==passes[i-1].target)
+      const town=second<0?[]:passes.slice(second-1,second+1).map(({target})=>({
+        width:target.width,height:target.height,id:target.texture.uuid,attachments:target.textures.length,
+        depth:target.depthBuffer,sampleableDepth:!!target.depthTexture,
+      }))
+      return {town,screen:[q.screen.width,q.screen.height],hud:[q.hud.width,q.hud.height]}
     })
     await launch()
     if(isTapTap) {
       const buffers=await townBuffers()
       assert.deepEqual(buffers.hud,buffers.screen)
       assert.deepEqual(buffers.screen,[device.width*device.dpr,device.height*device.dpr])
-      assert.ok(buffers.town.length,'真实城镇使用颜色和墨线双纹理')
+      assert.equal(buffers.town.length,2,'真实城镇应连续绘制独立颜色和物件 ID 目标')
+      assert.ok(buffers.town.every(t=>t.attachments===1 && t.depth),'两个单附件目标均应启用深度')
+      assert.deepEqual(buffers.town.map(t=>t.sampleableDepth),[false,true],'颜色使用独立深度，墨线与天气可采样 ID 通道的深度')
       for(const {width:w,height:h} of buffers.town) {
         assert.ok(w*h<=720*1280 && w>=device.width && h>=device.height,'城镇分辨率在 GPU 预算内且覆盖逻辑像素')
       }
@@ -437,6 +475,7 @@ try {
     const manual=Object.fromEntries(modes.map(m=>[m.key,m.target]))
     const automatic=Object.fromEntries(modes.map(m=>[m.key,m.ids[0]]))
     const normal=await mainButtons(initial)
+    await checkClimateHitAreas(normal)
     await shots('微信版-三项环境控制')
     // Establish that our outside tap really can build. Restore the original town first.
     await click('房屋')
@@ -523,6 +562,8 @@ try {
     await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.innerWidth===320)
     await paint()
     const compact=await mainButtons(manual)
+    await checkClimateHitAreas(compact)
+    if(isTapTap)await shots('TapTap版-小屏环境入口')
     for(const mode of modes) {
       await header(mode)
       const track=await rail(mode), first=track.marks[0]
@@ -543,7 +584,7 @@ try {
     assert.equal((await live()).weather,'auto')
     assert.equal((await live()).kind,beforeWeather.kind,'取消后恢复预览前的自然天气')
     assert.equal(await writes(),beforeCancel,'取消不保存')
-    const buildTarget=isTapTap ? (await townBuffers()).town[0].id : null
+    const buildTargets=isTapTap ? (await townBuffers()).town.map(t=>t.id) : null
     const wings=await page.evaluate(()=>q.icons.find(i=>i.id==='wings'))
     if(isTapTap) {
       await page.evaluate(()=>{
@@ -564,7 +605,7 @@ try {
     }
     await tap(wings.x,wings.y)
     await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null)
-    if(isTapTap) assert.equal((await townBuffers()).town[0].id,buildTarget,'建造和飞行复用同一城镇绘制目标')
+    if(isTapTap) assert.deepEqual((await townBuffers()).town.map(t=>t.id),buildTargets,'建造和飞行复用同一对城镇绘制目标')
     const orientation=await eye()
     await header(time)
     const flightRail=await rail(time), night=flightRail.point(time.ids.indexOf('night'))
@@ -600,6 +641,7 @@ try {
     return {
       citySha256,normal,compact,manual,automatic,evidence,
       hudPartialReads:partialReads.slice(0,3),flightPadReads:padReads.slice(0,3),faults,checks:[
+        ...(isTapTap?['390 与 320 像素宽度仅显示三个状态图标，逐一点击三个 44×44 触区的四角均可展开与收起对应滑条']:[]),
         '三条轨道按原作顺序显示全部刻度，实际触摸拖动实时改变渲染信号和滑块像素位置',
         '预览期间不写入设置，松手保存最近档位并吸附，重启恢复确认选择',
         '点击刻度切换三种自动模式，系统取消与后台中断还原自动状态，重启后继续使用',
@@ -608,7 +650,8 @@ try {
   }
   if(renderCheck) {
     const mode=process.argv.includes('--standard-gl')?'standard':process.argv.includes('--ignore-view')?'backing':process.argv.includes('--no-readback')?'no-readback':'legacy'
-    const material=process.argv.includes('--opening-material')?'opening':process.argv.includes('--full-material')?'full':'auto'
+    const noParallel=process.argv.includes('--no-parallel-shaders') || process.argv.includes('--opening-material')
+    const material=noParallel?'no-parallel':process.argv.includes('--full-material')?'full':'auto'
     await checkRiverRendering(page,qa,createHash('sha256').update(modules.city).digest('hex'),mode,material)
     assert.deepEqual(faults,[])
   } else if(performanceRun) {
@@ -681,6 +724,21 @@ try {
   }
   if(isTapTap) {
     steps.push(await checkTapSharing(placed))
+    const exportLabel = await page.evaluate(()=>q.card?'复制小镇代码':'用代码分享')
+    await page.evaluate(()=>{q.originalCopy=q.host.setClipboardData;q.host.setClipboardData=o=>o.fail({});q.photo=null})
+    await click('导入的小镇');await click('分享迁移');await click(exportLabel)
+    if (placed.length<=2331) {
+      await page.waitForFunction(()=>q.photo?.startsWith('data:image/png'))
+      const qr=await page.evaluate(()=>q.photo)
+      await writeFile(path.join(qa,'小镇代码复制失败回退.png'),Buffer.from(qr.split(',')[1],'base64'))
+      await writeFile(path.join(qa,'小镇代码复制失败回退.sha256'),createHash('sha256').update(placed).digest('hex')+'\n')
+      await page.evaluate(()=>{delete q.host.setClipboardData;q.wantCodeText=true})
+      await click('导入的小镇');await click('分享迁移');await click(exportLabel)
+    }
+    await page.waitForFunction(code=>q.manualCode===code,placed)
+    assert.equal((await state())[0].code,placed,'关闭手动复制对话框应保留原存档')
+    await page.evaluate(()=>{q.host.setClipboardData=q.originalCopy;q.wantCodeText=false})
+    steps.push('系统剪贴板拒绝写入时仍能导出完整存档，手动复制不会改动城市')
     await click('导入的小镇');await click('分享迁移');await click('查看小镇明信片')
     await page.waitForFunction(()=>q.log.includes('postcard'))
     assert.ok(await page.evaluate(()=>q.photo.startsWith('data:image/jpeg')))

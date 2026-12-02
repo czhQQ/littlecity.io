@@ -60,6 +60,7 @@ export async function measureTapPerformance(page, viewport, { historical = false
       finishDraw(gl)
       result.firstDrawMs = performance.now()-result.start
       result.firstTriangles = view.stats().triangles
+      result.fullAtFirstDraw = view.detailReady()
       const setTown = view.setTown
       view.setTown = function (shape, ...args) {
         result.townSeed ??= shape.world.seed
@@ -98,10 +99,11 @@ export async function measureTapPerformance(page, viewport, { historical = false
   const startup = await page.evaluate(() => {
     const m=window.tapMetrics
     return {renderer:m.gpu,firstDrawMs:m.firstDrawMs,interactiveMs:m.interactiveMs,
-      firstTriangles:m.firstTriangles,modals:window.q.modals}
+      firstTriangles:m.firstTriangles,fullAtFirstDraw:m.fullAtFirstDraw,modals:window.q.modals}
   })
   assert.deepEqual(startup.modals,[])
   assert.ok(startup.firstTriangles>0 && startup.interactiveMs>=startup.firstDrawMs)
+  assert.equal(startup.fullAtFirstDraw,true,'The loading overlay must stay until the fully shaded town has been drawn')
   assert.ok(startup.renderer && !/swiftshader|llvmpipe|software|warp|basic render/i.test(startup.renderer),
     'Hardware WebGL is required for this performance test: '+startup.renderer)
   const cdp=await page.context().newCDPSession(page)
@@ -160,10 +162,23 @@ export async function measureTapPerformance(page, viewport, { historical = false
   }
   const builderDetail=await waitForDetail()
   const builder=await sample('builder'), pinch=await sample('pinch')
+  // The welcome town keeps the builder controls visible under a full-screen
+  // growth overlay. A tap at the flight button's coordinates finishes growth.
+  // Use its real labelled action after the builder samples, then wait for the
+  // covering hit area to disappear before the single measured flight request.
+  await page.waitForFunction(()=>!window.q.letters.some(word=>word.t==='正在寻找合适的岛屿…'),
+    null,{timeout:90000})
+  const finishedGrowthForFlight=await page.evaluate(()=>window.q.select('马上完成'))
+  if (finishedGrowthForFlight) {
+    await page.waitForFunction(()=>!window.q.letters.some(word=>word.t==='马上完成' || word.t==='小镇正在生长…'),
+      null,{timeout:90000})
+  }
   assert.ok(await page.evaluate(()=>{
     window.tapMetrics.transitionFrames=[performance.now()]
     return window.q.select('飞行')
   }),'Flight control was unavailable')
+  await page.waitForFunction(()=>window.GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null ||
+    window.q.letters.some(word=>word.t==='取消'),null,{timeout:15000})
   await page.waitForFunction(()=>window.GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null,
     null,{timeout:180000})
   const flightDetail=await waitForDetail()
@@ -217,5 +232,5 @@ export async function measureTapPerformance(page, viewport, { historical = false
   const { townSeed, fpsRequests } = await page.evaluate(() => ({
     townSeed: window.tapMetrics.townSeed, fpsRequests: window.tapMetrics.fpsRequests,
   }))
-  return {viewport,townSeed,startup,builderDetail,builder,pinch,flightDetail,flight,manualBuild,fpsRequests}
+  return {viewport,townSeed,startup,builderDetail,builder,pinch,finishedGrowthForFlight,flightDetail,flight,manualBuild,fpsRequests}
 }
