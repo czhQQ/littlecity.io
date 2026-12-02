@@ -1,0 +1,48 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "vite/client",
+      "node"
+    ],
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "allowJs": true,
+    "checkJs": false,
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "wechat/main.ts",
+    "src/vocab/**/*.ts",
+    "src/**/*.gen.ts",
+    "src/**/*.part.ts",
+    "src/**/*.behaviour.ts",
+    "src/**/*.system.ts",
+    "src/**/*.rule.ts",
+    "src/**/*.fact.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "minigame"
+  ]
+}

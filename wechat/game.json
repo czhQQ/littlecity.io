@@ -1,0 +1,10 @@
+{
+  "deviceOrientation": "portrait",
+  "showStatusBar": false,
+  "iOSHighPerformance": true,
+  "iOSHighPerformance+": true,
+  "subpackages": [
+    { "name": "music", "root": "music/" },
+    { "name": "guide", "root": "guide/" }
+  ]
+}

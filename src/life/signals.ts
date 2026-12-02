@@ -24,7 +24,7 @@ import { rand } from '@/core/rand';
 import { TIME } from '@/style/time';
 import { WIND } from '@/style/wind';
 import type { DayPart, SignalEvent, SignalEvents, SignalsDriver, TimeHold, TimeSignal, Wind } from './api';
-import { createCalendar, wrapDelta, type SeasonControls, type SeasonSignal, type WeatherSignal } from './season';
+import { createCalendar, wrapDelta, type SeasonControls, type SeasonSignal, type WeatherKind, type WeatherSignal } from './season';
 
 /** The interface's eased time of day (Seasons): nothing it sets switches at once. */
 export interface TimeGlide {
@@ -38,7 +38,11 @@ export interface TimeGlide {
 }
 
 /** The signals driver with the season and weather (src/life/season.ts), their controls, and the eased time. */
-export type TownSignals = SignalsDriver & SeasonControls & TimeGlide & { readonly season: SeasonSignal; readonly weather: WeatherSignal };
+export type TownSignals = SignalsDriver & SeasonControls & TimeGlide & {
+  readonly season: SeasonSignal;
+  readonly weather: WeatherSignal;
+  previewWeather(kind: WeatherKind | null): void;
+};
 
 const PARTS: readonly DayPart[] = ['day', 'dusk', 'night', 'dawn'];
 /** Half the map's diagonal plus a margin: a front starts and ends this far from the centre. */
@@ -233,6 +237,7 @@ export function createSignals(seed: number): TownSignals {
     },
     setYear: (year) => controls.setYear(year),
     holdWeather: (mode) => controls.holdWeather(mode),
+    previewWeather: (kind) => calendar.previewWeather(kind, seconds),
     get weatherHolding() {
       return controls.weatherHolding;
     },

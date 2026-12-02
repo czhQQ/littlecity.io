@@ -74,6 +74,9 @@ export interface ViewStats {
 }
 
 export interface ViewOptions {
+  /** Host-managed display density. Draw colour, depth and ink at the final canvas resolution,
+   * with one sample per output pixel. Called again on resize, including a density-only change. */
+  outputPixelRatio?: (width: number, height: number) => number;
   /** Device pixel ratio cap; default min(devicePixelRatio, 2). */
   pixelRatio?: number;
   /** Keep the drawing buffer readable (screenshots, postcard export). Default false. */

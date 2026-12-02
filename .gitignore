@@ -1,6 +1,8 @@
 node_modules/
 dist/
 /xhs-dist/
+/minigame/
+/验收/
 /Little-City-XHS-local.zip
 .context/
 .gstack/

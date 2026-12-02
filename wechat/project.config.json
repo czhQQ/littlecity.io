@@ -1,0 +1,13 @@
+{
+  "description": "Little City 中文微信小游戏",
+  "compileType": "game",
+  "appid": "wxe01586d8551761ef",
+  "projectname": "LittleCity",
+  "libVersion": "latest",
+  "setting": {
+    "es6": false,
+    "minified": false,
+    "urlCheck": true,
+    "useCompilerPlugins": false
+  }
+}

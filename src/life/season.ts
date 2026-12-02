@@ -267,6 +267,8 @@ export interface WeatherState {
   /** A new spell starts now (the season was changed by hand), forced to a kind if given. */
   restart(seconds: number, season: SeasonSignal, kind?: WeatherKind): void;
   settle(season: SeasonSignal, time: TimeSignal): void;
+  /** Keep rain, snow and accumulated ground cover continuous when switching from a live preview. */
+  copyAmounts(from: WeatherSignal): void;
   /** 0 normally; up to 1 while the season is being moved by hand: snow settles and melts in seconds. */
   hurry: number;
 }
@@ -308,6 +310,10 @@ export function createWeather(seed: number): WeatherState {
       return holding;
     },
     hurry: 0,
+    copyAmounts(from: WeatherSignal) {
+      Object.assign(s, from);
+      precip = from.rain + from.snow;
+    },
     step(dt: number, seconds: number, season: SeasonSignal, time: TimeSignal) {
       if (holding === 'auto') {
         // Spells follow one another on the life clock (a held time of day still has weather).
@@ -370,6 +376,8 @@ export function createWeather(seed: number): WeatherState {
 export interface Calendar {
   readonly season: SeasonSignal;
   readonly weather: WeatherSignal;
+  /** Show a temporary manual sky; null reveals the uninterrupted original weather. */
+  previewWeather(kind: WeatherKind | null, seconds: number): void;
   /** Advances by `step` seconds of life time (the year turns only while the dusk cycle runs). */
   advance(step: number, seconds: number, time: TimeSignal, cycling?: boolean): void;
   controls(seconds: () => number, time: () => TimeSignal): SeasonControls;
@@ -380,6 +388,7 @@ export function createCalendar(seed: number): Calendar {
   let holding: SeasonHold = 'run';
   let season = seasonAt(year);
   const weather = createWeather(seed);
+  let preview: WeatherState | null = null;
   /** Where a glide or a scrub is taking the year, and how quickly (seconds of easing). */
   let goal: number | null = null;
   let ease = 0.9;
@@ -388,7 +397,15 @@ export function createCalendar(seed: number): Calendar {
       return season;
     },
     get weather() {
-      return weather.signal;
+      return (preview ?? weather).signal;
+    },
+    previewWeather(kind, seconds) {
+      if (kind === null) { preview = null; return; }
+      if (!preview) {
+        preview = createWeather(seed);
+        preview.copyAmounts(weather.signal);
+      }
+      preview.hold(kind, seconds, season);
     },
     advance(step, seconds, time, cycling = true) {
       if (goal !== null) {
@@ -410,6 +427,10 @@ export function createCalendar(seed: number): Calendar {
       }
       season = seasonAt(year);
       weather.step(step, seconds, season, time);
+      if (preview) {
+        preview.hurry = weather.hurry;
+        preview.step(step, seconds, season, time);
+      }
     },
     controls(seconds, time) {
       return {
@@ -448,10 +469,17 @@ export function createCalendar(seed: number): Calendar {
           season = seasonAt(year);
         },
         holdWeather(mode) {
+          if (preview) {
+            // Returning to the existing auto stop reveals the same seeded spell it would
+            // have shown without the drag, including the wetness and snow that elapsed.
+            if (mode !== 'auto' || weather.holding !== 'auto') weather.copyAmounts(preview.signal);
+            preview = null;
+            if (weather.holding === mode) return;
+          }
           weather.hold(mode, seconds(), season);
         },
         get weatherHolding() {
-          return weather.holding;
+          return (preview ?? weather).holding;
         },
         settleWeather() {
           weather.settle(season, time());

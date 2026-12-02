@@ -1,5 +1,20 @@
 # little city
 
+## 小小城手记 · 微信小游戏 1.0.0
+
+本分支收录《小小城手记》微信版源码。游戏基于 Derek Yao 与贡献者的 Little City（MIT）开发，微信入口在 [wechat/main.ts](wechat/main.ts)，原生启动文件在 [wechat/game.js](wechat/game.js)。微信适配包括触摸建造与飞行、时间季节天气滑条、本机存档、图鉴和分享。城镇逻辑和渲染代码位于 [src](src)，随包图鉴和音乐位于 [public](public)。
+
+在仓库根目录使用 Node.js 22.12 或更高版本运行以下命令。
+
+```sh
+npm ci
+npm run typecheck:wechat
+npm run build:wechat
+npm run test:wechat
+```
+
+在微信开发者工具中选择「小游戏」，导入构建生成的 `minigame/`。测试脚本支持通过 `CHROME_PATH` 指定 Chromium 浏览器。主包与图鉴、音乐分包均由同一份源码构建，包内的 `licenses.json` 收录 Little City 与 Three.js 的许可。
+
 a little hand-drawn city builder. you place a few blocks, they turn into a town, and then people move in and start living there.
 
 it's free, runs in your browser, works on your phone too.

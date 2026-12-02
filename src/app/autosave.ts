@@ -11,8 +11,8 @@ export const AUTOSAVE_MS = 500;
 export interface Autosave {
   /** Something changed: save soon. */
   schedule(): void;
-  /** Save now if a save is waiting (the page is being hidden or closed). */
-  flush(): void;
+  /** Save a pending change now and report whether the write was accepted. */
+  flush(): boolean;
   /** While off, nothing is saved (a scenario, or a shared town being looked at). */
   enabled: boolean;
 }
@@ -35,13 +35,17 @@ export function createAutosave(opts: AutosaveOptions): Autosave {
   const clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
   let timer: unknown = null;
   let failed = false;
+  let saved = true;
 
-  const save = (): void => {
+  const save = (): boolean => {
     timer = null;
-    if (!api.enabled) return;
-    if ((opts.write ? opts.write(opts.world()) : saveTown(opts.storage, opts.world())) || failed) return;
-    failed = true;
-    opts.onFail();
+    if (!api.enabled) return true;
+    saved = opts.write ? opts.write(opts.world()) : saveTown(opts.storage, opts.world());
+    if (!saved && !failed) {
+      failed = true;
+      opts.onFail();
+    }
+    return saved;
   };
 
   const api: Autosave = {
@@ -52,9 +56,9 @@ export function createAutosave(opts: AutosaveOptions): Autosave {
       timer = setTimer(save, opts.delay ?? AUTOSAVE_MS);
     },
     flush() {
-      if (timer === null) return;
-      clearTimer(timer);
-      save();
+      if (timer === null && saved) return true;
+      if (timer !== null) clearTimer(timer);
+      return save();
     },
   };
   return api;

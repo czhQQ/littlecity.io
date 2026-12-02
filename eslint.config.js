@@ -64,7 +64,7 @@ function importRules(dir) {
 }
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'xhs-dist/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
+  { ignores: ['dist/**', 'xhs-dist/**', 'minigame/**', '验收/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -95,5 +95,51 @@ export default tseslint.config(
   {
     files: ['compat-xhs.js'],
     languageOptions: { globals: { Element: 'readonly', Event: 'readonly', Node: 'readonly' } },
+  },
+  {
+    files: ['scripts/*.mjs', 'wechat/hud-atlas.mjs'],
+    languageOptions: { globals: { process: 'readonly', console: 'readonly', URL: 'readonly', Buffer: 'readonly' } },
+  },
+  {
+    // The smoke tests run callbacks inside Playwright. Their page installs the wx host and the q test driver.
+    files: ['scripts/smoke.mjs', 'scripts/visual-smoke.mjs'],
+    languageOptions: {
+      globals: {
+        window: 'readonly', document: 'readonly', localStorage: 'readonly', devicePixelRatio: 'readonly',
+        Image: 'readonly', CanvasRenderingContext2D: 'readonly', requestAnimationFrame: 'readonly',
+        cancelAnimationFrame: 'readonly', GameGlobal: 'readonly', q: 'readonly',
+      },
+    },
+  },
+  {
+    // The native runtime and package entry are CommonJS modules loaded by WeChat.
+    files: ['wechat/*.js'],
+    languageOptions: {
+      sourceType: 'commonjs',
+      globals: { console: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly' },
+    },
+  },
+  {
+    files: ['wechat/game.js'],
+    languageOptions: { globals: { GameGlobal: 'readonly', wx: 'readonly' } },
+    rules: {
+      '@typescript-eslint/no-require-imports': ['error', { allow: ['^\\./(?:runtime|city)\\.js$'] }],
+      '@typescript-eslint/no-unused-expressions': ['error', { allowShortCircuit: true }],
+    },
+  },
+  {
+    // Missing local config or an unavailable optional device API falls back to the next source.
+    files: ['scripts/build.mjs', 'wechat/runtime.js'],
+    rules: { 'no-empty': ['error', { allowEmptyCatch: true }] },
+  },
+  {
+    // These adapters accept native wx objects and callbacks supplied by the host at runtime.
+    files: ['wechat/input.ts', 'wechat/main.ts', 'wechat/platform.ts'],
+    rules: { '@typescript-eslint/no-explicit-any': 'off' },
+  },
+  {
+    // Game construction can synchronously invoke hooks before autosave and collector are assigned.
+    files: ['wechat/model.ts'],
+    rules: { 'prefer-const': ['error', { destructuring: 'all', ignoreReadBeforeAssign: true }] },
   },
 );

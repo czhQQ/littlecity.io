@@ -172,29 +172,36 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   // frames really come (phones used to be held at a pixel ratio of 2 with half-resolution ink, a guess
   // that looked pixelated on a 3x screen).
   const phone = looksLikePhone();
+  let width = Math.max(1, canvas.clientWidth || canvas.width || 1);
+  let height = Math.max(1, canvas.clientHeight || canvas.height || 1);
   const fixedQuality = opts.pixelRatio !== undefined || opts.ink === 'full' || opts.ink === 'half';
-  const levels: Quality[] = fixedQuality
-    ? (() => {
-        const pr = opts.pixelRatio ?? Math.min(globalThis.devicePixelRatio ?? 1, 2);
-        const half = opts.ink === 'half';
-        // The drawing is made at 2 device pixels per CSS pixel at least (as the spike did) and averaged
-        // down: that is what makes the colour edges under the ink smooth. Half-resolution ink skips it.
-        return [{ pixelRatio: pr, superSample: half || pr >= 1.5 ? 1 : 2, halfInk: half } as Quality];
-      })()
-    : qualityLevels(globalThis.devicePixelRatio ?? 1);
+  let levels: Quality[];
+  if (opts.outputPixelRatio) {
+    levels = [{ pixelRatio: opts.outputPixelRatio(width, height), superSample: 1, halfInk: false }];
+  } else if (fixedQuality) {
+    const pr = opts.pixelRatio ?? Math.min(globalThis.devicePixelRatio ?? 1, 2);
+    const half = opts.ink === 'half';
+    // Low-density web views supersample the colour edges under the ink.
+    levels = [{ pixelRatio: pr, superSample: half || pr >= 1.5 ? 1 : 2, halfInk: half }];
+  } else {
+    levels = qualityLevels(globalThis.devicePixelRatio ?? 1);
+  }
   let level = 0;
   let pixelRatio = levels[0]!.pixelRatio;
   let superSample = levels[0]!.superSample;
   let halfInk = levels[0]!.halfInk;
-  renderer.setPixelRatio(pixelRatio);
+  function sizeCanvas(): void {
+    renderer.setDrawingBufferSize(width, height, pixelRatio);
+    // Three rounds setViewport but floors it when rebinding the screen. Both
+    // conversions select the actual pixel count, even at a fractional DPR.
+    renderer.setViewport(0, 0, (canvas.width + 0.25) / pixelRatio, (canvas.height + 0.25) / pixelRatio);
+  }
+  sizeCanvas();
   renderer.autoClear = false;
   renderer.setClearColor(0x000000, 0);
   renderer.info.autoReset = false;
   // A debug handle for measuring what the renderer holds (tools, browser tests): geometries, textures, programs.
   (globalThis as { __lcRenderer?: THREE.WebGLRenderer }).__lcRenderer = renderer;
-
-  let width = Math.max(1, canvas.clientWidth || canvas.width || 1);
-  let height = Math.max(1, canvas.clientHeight || canvas.height || 1);
 
   // ── render targets ───────────────────────────────────────────────────────
   // Where the browser draws through Direct3D the town goes into one packed target, split afterwards into
@@ -576,7 +583,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   });
   /** Made the first time a ghost is shown (hover is a desktop thing; phones never pay for it). */
   const ghostTarget = (): THREE.WebGLRenderTarget => {
-    const w = Math.max(1, Math.round(width * pixelRatio)), h = Math.max(1, Math.round(height * pixelRatio));
+    const w = Math.max(1, canvas.width), h = Math.max(1, canvas.height);
     if (!ghostRT) {
       ghostRT = new THREE.WebGLRenderTarget(w, h, { count: 2, type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: true, stencilBuffer: false, colorSpace: THREE.NoColorSpace });
       ghostRT.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
@@ -843,8 +850,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   };
 
   const resizeTargets = (): void => {
-    const w = Math.max(1, Math.round(width * pixelRatio));
-    const h = Math.max(1, Math.round(height * pixelRatio));
+    const w = Math.max(1, canvas.width);
+    const h = Math.max(1, canvas.height);
     // (1.5 times is not a whole number of pixels on every size.)
     const sw = Math.max(1, Math.round(w * superSample)), sh = Math.max(1, Math.round(h * superSample));
     for (const t of eye ? [town, eye] : [town]) {
@@ -859,8 +866,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     pixelRatio = q.pixelRatio;
     superSample = q.superSample;
     halfInk = q.halfInk;
-    renderer.setPixelRatio(pixelRatio);
-    renderer.setSize(width, height, false);
+    sizeCanvas();
     resizeTargets();
     if (shader) {
       compositeMaterial.defines = compositeDefines();
@@ -1277,7 +1283,6 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
 
   applyCamera();
   resizeTargets();
-  renderer.setSize(width, height, false);
 
   // The first frame's shaders are handed to the driver now, and linked by it while the town is worked out;
   // each used to be asked for in the first frame, one after the other, and waited for there. (A program is
@@ -1456,7 +1461,11 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     resize(w, h) {
       width = Math.max(1, w);
       height = Math.max(1, h);
-      renderer.setSize(width, height, false);
+      if (opts.outputPixelRatio) {
+        pixelRatio = opts.outputPixelRatio(width, height);
+        levels[0]!.pixelRatio = pixelRatio;
+      }
+      sizeCanvas();
       resizeTargets();
       goal = clampPose(goal, aspect());
       shown = clampPose(shown, aspect());
@@ -1601,7 +1610,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
       su.uHatch.value = LOOK.hatch;
       su.uHatchSpacing.value = LOOK.hatchSpacing;
       su.uGlow.value = grade.glow;
-      su.uCanvas.value.set(Math.round(width * pixelRatio), Math.round(height * pixelRatio));
+      su.uCanvas.value.set(canvas.width, canvas.height);
       su.uTint.value.set(...grade.tint);
       su.uLift.value.set(...grade.lift);
 
@@ -1642,7 +1651,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
       const beyond = Math.min(1, Math.max(0.3, css / Math.max(1, LOOK.inkFarPx)));
       const detail = (LOOK.inkDetailFar + (1 - LOOK.inkDetailFar) * closeness) * beyond;
       const cu = compositeUniforms;
-      cu.uOut.value.set(Math.round(width * pixelRatio), Math.round(height * pixelRatio));
+      cu.uOut.value.set(canvas.width, canvas.height);
       cu.uPR.value = pixelRatio;
       const origin = project(frame, [0, 0, 0], width, height);
       cu.uOrigin.value.set(origin[0], height - origin[1]);

@@ -1,0 +1,519 @@
+// Test the shipped code and real WebGL output using a local WeChat API adapter.
+import { chromium } from 'playwright'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { captureHighDpi } from './visual-smoke.mjs'
+
+const root=fileURLToPath(new URL('../',import.meta.url)), out=process.env.LC_QA_PACKAGE || path.join(root,'minigame'), qa=path.join(root,'验收')
+const visual=process.argv.includes('--baseline')?'baseline':process.argv.includes('--candidate')?'candidate':null
+const controls=process.argv.includes('--controls')
+const branding=process.argv.includes('--branding')
+const gameTitle='小小城手记'
+const atlasIds=(controls||branding)?JSON.parse((await readFile(path.join(root,'wechat/hud-icon-index.ts'),'utf8')).match(/export const iconIds = (\[[^\n]+?\]);/)[1]):[]
+const fixture=JSON.parse(await readFile(path.join(root,'src/world/old-links.json'),'utf8')).links.find(x=>x.name==='grown, generator 1, seed 4')
+assert.ok(fixture)
+await mkdir(qa,{recursive:true})
+const temp=process.env.LC_QA_TEMP || path.join(qa,'tmp')
+await mkdir(temp,{recursive:true})
+process.env.TEMP=process.env.TMP=process.env.TMPDIR=temp
+const binary=process.env.CHROME_PATH || ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync)
+const browser=await chromium.launch({executablePath:binary,headless:true,args:['--enable-unsafe-swiftshader','--use-angle=swiftshader']})
+try {
+  const device=visual?{width:390,height:844,dpr:3}:{width:390,height:760,dpr:controls?2:1}
+  const page=await browser.newPage({viewport:{width:device.width,height:device.height},deviceScaleFactor:device.dpr})
+  const faults=[], steps=[]
+  page.on('pageerror',err=>faults.push(String(err)))
+  page.on('console',e=>{if(e.type()==='error')faults.push(e.text())})
+  const modules={}
+  for(const name of ['game','runtime','native-compat','city'])modules[name]=await readFile(path.join(out,name+'.js'),'utf8')
+  const boot = Object.entries(modules).map(([k,v])=>'mods["./'+k+'.js"] = function(module,exports,require){\n'+v+'\n};').join('\n')
+  await page.route('http://littlecity.test/**',async route=>{
+    const file=decodeURIComponent(new URL(route.request().url()).pathname.slice(1))
+    if(!file)return route.fulfill({contentType:'text/html',body:'<meta charset="utf-8"><style>*{margin:0}canvas{display:block;width:100vw;height:100vh}</style>'})
+    if(file==='boot.js')return route.fulfill({contentType:'text/javascript',body:'const mods={},cached={};function use(k){if(!cached[k]){const m=cached[k]={exports:{}};mods[k](m,m.exports,use)}return cached[k].exports}\n'+boot+'\nuse("./game.js")'})
+    if(file==='favicon.ico')return route.fulfill({status:204,body:''})
+    return route.fulfill({body:await readFile(path.join(out,file)),contentType:file.endsWith('webp')?'image/webp':file.endsWith('png')?'image/png':'application/octet-stream'})
+  })
+  await page.addInitScript(({device, seeded, controlsTown, atlasIds, titleProbe})=>{
+    const events={}, letters=[],icons=[],log=[],modals=[],prefWrites=[],partialReads=[]
+    let screen, hudCanvas
+    let {width,height,dpr}=device
+    let virtualTime=0, frameId=0
+    const frames=new Map()
+    if(seeded || (controlsTown && !localStorage.getItem('littlecity.wx.active.v1'))) {
+      // Start both builds from the same town, weather, calendar, clock and
+      // number of simulated frames. GPU shader compilation may take real time.
+      const id='visual-fixture'
+      localStorage.setItem('littlecity.wx.town.v1.'+id,JSON.stringify({id,name:'对照小镇',code:seeded||controlsTown,named:true,updated:1}))
+      localStorage.setItem('littlecity.wx.active.v1',JSON.stringify({id}))
+      localStorage.setItem('lc:welcomed','1')
+      localStorage.setItem('littlecity.wx.settings.v1',JSON.stringify({time:'day',season:'summer',weather:'clear',music:false,sound:false}))
+      if(seeded)Date.now=()=>1800000000000+virtualTime
+    }
+    const tick=()=>{
+      virtualTime+=1000/30
+      const batch=[...frames.values()]
+      frames.clear()
+      for(const callback of batch)callback(virtualTime)
+    }
+    const proto=CanvasRenderingContext2D.prototype, draw=proto.fillText, clear=proto.clearRect
+    proto.fillText=function(t,x,y,...a){
+      hudCanvas=this.canvas
+      const word={t:String(t),x,y,bold:/bold/.test(this.font),ink:this.fillStyle}
+      if(titleProbe && word.t.includes(titleProbe)) {
+        const m=this.measureText(word.t)
+        word.box={left:x-m.actualBoundingBoxLeft,right:x+m.actualBoundingBoxRight,top:y-m.actualBoundingBoxAscent,bottom:y+m.actualBoundingBoxDescent}
+      }
+      letters.push(word)
+      return draw.call(this,t,x,y,...a)
+    }
+    proto.clearRect=function(...a){if(!hudCanvas || hudCanvas===this.canvas){letters.length=0;icons.length=0}return clear.apply(this,a)}
+    if(controlsTown) {
+      const drawImage=proto.drawImage
+      const readPixels=proto.getImageData, fillRect=proto.fillRect
+      proto.getImageData=function(x,y,w,h,...rest){
+        if(this.canvas===hudCanvas && x===0 && w===this.canvas.width && y>0 && h<this.canvas.height && partialReads.length<40) {
+          partialReads.push({y,height:h,canvasHeight:this.canvas.height,width:w})
+        }
+        return readPixels.call(this,x,y,w,h,...rest)
+      }
+      proto.fillRect=function(x,y,w,h) {
+        if(this.canvas===hudCanvas && this.fillStyle==='#fffaf0') {
+          for(const marks of [letters,icons]) {
+            for(let i=marks.length-1;i>=0;i--) {
+              const v=marks[i]
+              if(v.x>=x && v.x<=x+w && v.y>=y && v.y<=y+h)marks.splice(i,1)
+            }
+          }
+        }
+        return fillRect.call(this,x,y,w,h)
+      }
+      proto.drawImage=function(source,...args){
+        if(args.length===8 && source.src?.endsWith('/hud-icons.png')) {
+          const [sx,sy,sw,sh,x,y,w,h]=args
+          const index=sx/sw+sy/sh*(source.naturalWidth/sw)
+          icons.push({id:atlasIds[index],x:x+w/2,y:y+h/2,w,h})
+        }
+        return drawImage.call(this,source,...args)
+      }
+    }
+    const emit=(n,v)=>{for(const cb of events[n]||[])cb(v)}
+    const tap=(x,y)=>{for(const n of ['TouchStart','TouchEnd'])emit(n,{changedTouches:[{identifier:0,clientX:x,clientY:y}]})}
+    const ev=['TouchStart','TouchEnd','TouchMove','TouchCancel','Show','Hide','WindowResize','ShareAppMessage']
+    const wx={
+      getWindowInfo:()=>({windowWidth:width,windowHeight:height,screenWidth:width,screenHeight:height,pixelRatio:dpr,safeArea:{top:25,bottom:height-20,left:0,right:width}}),
+      getMenuButtonBoundingClientRect:()=>({left:width-100,right:width-12,top:30,bottom:62}),
+      createCanvas:()=>{const c=document.createElement('canvas');if(!screen){screen=c;c.width=width;c.height=height;document.body.append(c)}
+        c.toTempFilePathSync=()=>{log.push('photo');return c.toDataURL('image/jpeg')};return c},
+      createOffscreenCanvas:({width:w,height:h}={})=>{const c=document.createElement('canvas');if(w)c.width=w;if(h)c.height=h;return c},createImage:()=>new Image(),
+      getStorageSync:k=>localStorage.getItem(k)||'', setStorageSync:(k,v)=>{
+        if(controlsTown && k==='littlecity.wx.settings.v1')prefWrites.push(v)
+        localStorage.setItem(k,v)
+      }, removeStorageSync:k=>localStorage.removeItem(k),getStorageInfoSync:()=>({keys:Object.keys(localStorage)}),
+      showLoading:()=>log.push('loading'),hideLoading:()=>log.push('loaded'),
+      showModal:o=>{modals.push(o.title);if(['收到一座小镇','分享这座大城镇'].includes(o.title))o.success?.({confirm:true})},
+      getLaunchOptionsSync:()=>({}),loadSubpackage:o=>{log.push('pack:'+o.name);o.success()},
+      createInnerAudioContext:()=>({paused:true,play(){this.paused=false;log.push('music')},pause(){this.paused=true},onError(){},onEnded(){},destroy(){}}),
+      setClipboardData:o=>{q.clip=o.data;o.success()},getClipboardData:o=>o.success({data:q.clip}),
+      shareAppMessage:o=>{q.card=o},showShareMenu(){},previewImage:()=>log.push('postcard'),
+      ...Object.fromEntries(ev.map(n=>['on'+n,cb=>(events[n]??=[]).push(cb)]))
+    }
+    window.GameGlobal=seeded?{requestAnimationFrame:cb=>{frames.set(++frameId,cb);return frameId},cancelAnimationFrame:id=>frames.delete(id)}:{requestAnimationFrame:cb=>requestAnimationFrame(cb),cancelAnimationFrame:id=>cancelAnimationFrame(id)}
+    window.wx=wx
+    window.q={wx,emit,tap,tick,letters,icons,log,modals,prefWrites,partialReads,get hud(){return hudCanvas},get screen(){return screen},
+      menuShare(){return events.ShareAppMessage?.at(-1)?.()},
+      resize(w,h,ratio){width=w;height=h;dpr=ratio;emit('WindowResize',{windowWidth:w,windowHeight:h})},
+      select(label){const word=letters.findLast(v=>v.t===label);if(!word)return false;tap(word.x+2,word.y);return true}}
+  },{device,seeded:visual?fixture.code:null,controlsTown:(controls||branding)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null})
+  async function open() {
+    await page.goto('http://littlecity.test')
+    await page.addScriptTag({url:'http://littlecity.test/boot.js'})
+    await page.waitForFunction(()=>q.log.includes('loaded')||q.modals.length,null,{timeout:90000})
+    const errors=await page.evaluate(()=>q.modals.filter(x=>x.includes('未能')||x.includes('中断')))
+    assert.deepEqual([errors,faults],[[],[]])
+    await page.waitForFunction(()=>q.letters.length>0)
+  }
+  const words=()=>page.evaluate(()=>q.letters.map(w=>w.t))
+  async function click(label) {
+    try{await page.waitForFunction(l=>q.letters.some(v=>v.t===l),label,{timeout:8000})}
+    catch{throw Error('找不到 '+label+'，当前画面 '+(await words()).join(' / '))}
+    await page.evaluate(l=>q.select(l),label)
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))
+  }
+  async function tap(x,y) {await page.evaluate(([x,y])=>q.tap(x,y),[x,y]);await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))}
+  const state=()=>page.evaluate(()=>{
+    q.emit('Hide');q.emit('Show',{})
+    const active=JSON.parse(localStorage.getItem('littlecity.wx.active.v1')||'{}')
+    return active.id ? [JSON.parse(localStorage.getItem('littlecity.wx.town.v1.'+active.id))] : []
+  })
+  const shots=async name=>page.screenshot({path:path.join(qa,name+'.png')})
+  function checkShareTitle(title,townName) {
+    assert.ok(typeof title==='string' && title.includes(gameTitle) && title.includes(townName),'分享标题应同时显示正式游戏名和实际镇名：'+title)
+    assert.doesNotMatch(title,/little\s*city/i)
+  }
+  async function checkBranding() {
+    await open()
+    const checks=[],shares=[]
+    async function assertVisible(scene,subtitle) {
+      const info=await page.evaluate(({gameTitle,subtitle})=>{
+        // A sheet draws over the home bar. Read the lettering next to the
+        // selected heading and verify that its pixels survived composition.
+        const heading=q.letters.findLast(w=>w.t===subtitle)
+        const brand=heading && q.letters.findLast(w=>w.t===gameTitle && Math.abs(w.x-heading.x)<2 && w.y<heading.y && heading.y-w.y<30)
+        if(!brand?.box)return {labels:q.letters.map(w=>w.t)}
+        const {left,right,top,bottom}=brand.box
+        const {safeArea,windowWidth,windowHeight}=q.wx.getWindowInfo(),capsule=q.wx.getMenuButtonBoundingClientRect()
+        const sx=q.hud.width/windowWidth,sy=q.hud.height/windowHeight
+        const x=Math.floor(left*sx),y=Math.floor(top*sy),w=Math.max(1,Math.ceil(right*sx)-x),h=Math.max(1,Math.ceil(bottom*sy)-y)
+        const rgba=q.hud.getContext('2d').getImageData(x,y,w,h).data
+        const rgb=brand.ink.match(/\w\w/g).map(v=>parseInt(v,16)),glyphs=Array.from(gameTitle,()=>0)
+        for(let i=0;i<rgba.length;i+=4) {
+          if(rgba[i+3]>245 && rgb.every((v,c)=>Math.abs(rgba[i+c]-v)<22))glyphs[Math.floor((i/4%w)/w*glyphs.length)]++
+        }
+        const safe=left>=safeArea.left && right<=safeArea.right && top>=safeArea.top && bottom<=safeArea.bottom
+        const clearOfCapsule=right<=capsule.left || left>=capsule.right || bottom<=capsule.top || top>=capsule.bottom
+        return {box:brand.box,glyphs,safe,clearOfCapsule}
+      },{gameTitle,subtitle})
+      assert.ok(info.safe && info.clearOfCapsule && info.glyphs?.every(count=>count>0),scene+' 的正式游戏名必须完整可见、避让原生胶囊 '+JSON.stringify(info))
+      checks.push({scene,subtitle,...info})
+    }
+    async function tapIcon(id) {
+      await page.waitForFunction(id=>q.icons.some(v=>v.id===id),id)
+      const icon=await page.evaluate(id=>q.icons.findLast(v=>v.id===id),id)
+      await tap(icon.x,icon.y)
+    }
+    const initialName=(await state())[0].name
+    for(const width of [390,320]) {
+      if(width===320) {
+        await page.setViewportSize({width,height:568})
+        await page.evaluate(()=>q.resize(320,568,1))
+        await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.innerWidth===320)
+        await page.evaluate(code=>q.emit('Show',{query:{town:code}}),fixture.code)
+        await page.waitForFunction(initial=>!q.letters.some(w=>w.t===initial) && q.letters.some(w=>w.t==='建造'),initialName)
+      }
+      const town=(await state())[0].name
+      if(width===320)assert.notEqual(town,initialName,'导入副本后应使用新的实际镇名')
+      await assertVisible(width+' 建造',town)
+      await click('天气')
+      assert.ok((await words()).includes('雷雨'))
+      await assertVisible(width+' 天气滑条',town)
+      await tap(width/2,285)
+      await tapIcon('wings')
+      await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null)
+      await assertVisible(width+' 飞行',town)
+      await click('回到全岛')
+      await click(gameTitle)
+      await assertVisible(width+' 手册','小镇手册')
+      await click('发现图鉴')
+      await assertVisible(width+' 图鉴','发现图鉴')
+      await tapIcon('close')
+      await click(town)
+      await click('分享迁移')
+      await assertVisible(width+' 分享面板','分享与迁移')
+      await page.evaluate(()=>{q.card=null})
+      await click('分享给好友')
+      await page.waitForFunction(()=>!!q.card)
+      const titles=await page.evaluate(()=>({button:q.card.title,menu:q.menuShare().title}))
+      checkShareTitle(titles.button,town)
+      checkShareTitle(titles.menu,town)
+      shares.push({width,town,...titles})
+    }
+    assert.deepEqual(faults,[])
+    return {citySha256:createHash('sha256').update(modules.city).digest('hex'),gameTitle,checks,shares,faults}
+  }
+  async function checkClimateControls() {
+    const citySha256=createHash('sha256').update(modules.city).digest('hex')
+    console.log('滑条回归 city.js SHA-256',citySha256)
+    const modes=[
+      {key:'time',name:'时间',ids:['run','dawn','day','dusk','night'],initial:'day',target:'dusk'},
+      {key:'season',name:'季节',ids:['run','spring','summer','autumn','winter','festival'],initial:'summer',target:'autumn'},
+      {key:'weather',name:'天气',ids:['auto','clear','cloudy','wind','fog','rain','storm','snow'],initial:'clear',target:'rain'},
+    ]
+    const [time,season,weather]=modes
+    const prefs=()=>page.evaluate(()=>JSON.parse(q.wx.getStorageSync('littlecity.wx.settings.v1')))
+    const writes=()=>page.evaluate(()=>q.prefWrites.length)
+    const paint=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+    const button=key=>page.evaluate(key=>q.icons.find(v=>v.id?.startsWith(key+'-')),key)
+    const orbit=()=>page.evaluate(()=>GameGlobal.littleCityEnvironment.__lc.view.getCamera())
+    const eye=()=>page.evaluate(()=>GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera())
+    const live=()=>page.evaluate(()=>({
+      time:q.signals.holding,season:q.signals.seasonHolding,weather:q.signals.weatherHolding,
+      phase:q.signals.time.phase,year:q.signals.season.year,kind:q.signals.weather.kind
+    }))
+    async function launch() {
+      await open()
+      await page.waitForFunction(()=>q.icons.some(i=>i.id==='wings'))
+      await page.evaluate(()=>{
+        const view=GameGlobal.littleCityEnvironment.__lc.view, render=view.render
+        view.render=function(signals,...args) {q.signals=signals;return render.call(this,signals,...args)}
+      })
+      await page.waitForFunction(()=>q.signals?.time)
+    }
+    async function touch(phase,point) {
+      await page.evaluate(({phase,x,y})=>q.emit('Touch'+phase,{changedTouches:[{identifier:7,clientX:x,clientY:y}]}),{phase,...point})
+      await paint()
+    }
+    async function header(mode) {
+      const icon=await button(mode.key)
+      assert.ok(icon,'主画面入口 '+mode.name)
+      await tap(icon.x,icon.y)
+    }
+    async function rail(mode) {
+      const marks=await page.evaluate(({key,ids})=>{
+        const anchor=q.icons.find(i=>i.id?.startsWith(key+'-'))
+        if(!anchor)return []
+        return ids.map(id=>q.icons.findLast(i=>i.id===key+'-'+id && i.y>anchor.y+35)??null)
+      },mode)
+      assert.ok(marks.length===mode.ids.length && marks.every(Boolean),mode.name+'滑条必须绘出完整刻度 '+JSON.stringify(marks))
+      const first=marks[0],last=marks.at(-1)
+      const step=(last.x-first.x)/(marks.length-1)
+      assert.ok(marks.every((v,i)=>Math.abs(v.x-first.x-i*step)<.25 && v.y===first.y))
+      return {marks,point:index=>({x:first.x+index*step,y:first.y-33})}
+    }
+    async function closed() {
+      return page.evaluate(()=>{
+        const climate=q.icons.filter(i=>/^(time|season|weather)-/.test(i.id))
+        return climate.length===3
+      })
+    }
+    async function thumb(y) {
+      // Find the original yellow knob in the real transparent HUD, in logical pixels.
+      return page.evaluate(y=>{
+        const c=q.hud, d=c.width/q.wx.getWindowInfo().windowWidth
+        const row=c.getContext('2d').getImageData(1,Math.round(y*d),c.width-1,1).data
+        const xs=[]
+        for(let i=0;i<row.length;i+=4)if(row[i]===255 && row[i+1]===217 && row[i+2]===110 && row[i+3]===255)xs.push(i/4+1)
+        return xs.length?(xs[0]+xs.at(-1)+1)/(2*d):null
+      },y)
+    }
+    async function snap(point) {
+      const end=Date.now()+6000
+      let x
+      do { await paint(); x=await thumb(point.y) } while((x===null || Math.abs(x-point.x)>1) && Date.now()<end)
+      assert.ok(x!==null && Math.abs(x-point.x)<=1,'滑块吸附像素位置 '+x+'，应为 '+point.x)
+      return x
+    }
+    async function mainButtons(expected) {
+      const {icons,header,menu,w,h}=await page.evaluate(()=>({
+        icons:q.icons.filter(i=>/^(time|season|weather)-/.test(i.id)),header:q.letters.map(v=>v.t),
+        menu:q.wx.getMenuButtonBoundingClientRect(),w:q.wx.getWindowInfo().windowWidth,h:q.wx.getWindowInfo().windowHeight
+      }))
+      assert.deepEqual(icons.map(v=>v.id),modes.map(m=>m.key+'-'+expected[m.key]))
+      for(const [i,m] of modes.entries()) {
+        const p=icons[i]
+        assert.ok(header.includes(m.name) && p.x>p.w/2 && p.x+p.w/2<w && p.y-p.h/2>menu.bottom && p.y+p.h/2<h-20)
+        if(i)assert.ok(p.x-icons[i-1].x>37,'入口点击区域分开')
+      }
+      return {width:w,height:h,buttons:icons.map(({id,x,y})=>({id,x,y}))}
+    }
+    const evidence=[]
+    await launch()
+    const initial=Object.fromEntries(modes.map(m=>[m.key,m.initial]))
+    const manual=Object.fromEntries(modes.map(m=>[m.key,m.target]))
+    const automatic=Object.fromEntries(modes.map(m=>[m.key,m.ids[0]]))
+    const normal=await mainButtons(initial)
+    await shots('微信版-三项环境控制')
+    // Establish that our outside tap really can build. Restore the original town first.
+    await click('房屋')
+    const legacyCode=(await state())[0].code
+    let editPoint,edited
+    for(const [x,y] of [[195,385],[198,354],[165,383],[204,422],[180,359],[140,410]]) {
+      await tap(x,y)
+      edited=(await state())[0].code
+      if(edited!==legacyCode){editPoint={x,y};break}
+    }
+    assert.ok(editPoint,'测试小镇必须有可建设的外部点击位置')
+    const undo=await page.evaluate(()=>q.icons.find(i=>i.id==='undo'))
+    await tap(undo.x,undo.y)
+    // The first edit upgrades the historical fixture to the current serialization.
+    const startCode=(await state())[0].code
+    assert.ok(startCode!==edited,'撤销应恢复实际测试内的房屋变更')
+    const second=await button(time.key)
+    await page.evaluate(({map,second})=>{
+      const send=(phase,id,p)=>q.emit('Touch'+phase,{changedTouches:[{identifier:id,clientX:p.x,clientY:p.y}]})
+      send('Start',3,map)
+      send('Start',4,second)
+      send('End',4,second)
+      send('End',3,map)
+    },{map:editPoint,second})
+    await paint()
+    await rail(time)
+    assert.ok((await state())[0].code===startCode,'第二指开滑条应取消第一指待触发的建造')
+    await paint()
+    if(!await closed())await header(time)
+    const initialCamera=await orbit()
+    for(const mode of modes) {
+      await header(mode)
+      const track=await rail(mode), target=mode.ids.indexOf(mode.target), from=mode.ids.indexOf(mode.initial)
+      const before=await prefs(), beforeWrites=await writes(), begin=await live()
+      const mid=track.point(target-.67), end=track.point(target-.23)
+      await touch('Start',track.point(from))
+      await touch('Move',mid)
+      const middle=await live(),midThumb=await thumb(mid.y)
+      await touch('Move',end)
+      const preview=await live(),endThumb=await thumb(end.y)
+      assert.ok(midThumb!==null && endThumb!==null && Math.abs(midThumb-mid.x)<1.5 && Math.abs(endThumb-end.x)<1.5,mode.name+'滑块应跟随触点')
+      if(mode===weather) {
+        assert.equal(middle.weather,mode.ids[target-1])
+        assert.equal(preview.weather,mode.target)
+      } else {
+        const phase=mode===time?'phase':'year'
+        assert.ok(Math.abs(middle[phase]-begin[phase])>1e-6 && Math.abs(preview[phase]-middle[phase])>1e-6,mode.name+'连续拖动须推进实际渲染信号')
+      }
+      assert.deepEqual(await prefs(),before,'预览不改存档')
+      assert.equal(await writes(),beforeWrites,'预览不触发写入')
+      await touch('End',end)
+      const final=track.point(target)
+      const savedX=await snap(final)
+      assert.equal((await prefs())[mode.key],mode.target)
+      assert.equal((await live())[mode.key],mode.target)
+      assert.equal(await writes(),beforeWrites+1,'每次变更只提交一次')
+      await shots('微信版-'+mode.name+'滑条')
+      evidence.push({mode:mode.key,midThumb,endThumb,savedX,midSignal:middle[mode===time?'phase':mode===season?'year':'weather'],previewSignal:preview[mode===time?'phase':mode===season?'year':'weather']})
+    }
+    // Use the verified buildable tap to close the last slider.
+    await tap(editPoint.x,editPoint.y)
+    assert.ok(await closed(),'点击外部后收起')
+    assert.equal((await state())[0].code,startCode,'点击卡片与外部关闭都不能穿透到建造操作')
+    assert.deepEqual(await orbit(),initialCamera,'拖动时固定轨道镜头')
+    await launch()
+    await mainButtons(manual)
+    for(const m of modes) {
+      assert.equal((await prefs())[m.key],m.target)
+      assert.equal((await live())[m.key],m.target)
+      await header(m)
+      const track=await rail(m)
+      await snap(track.point(m.ids.indexOf(m.target)))
+    }
+    await header(weather)
+    assert.ok(await closed(),'重按同一入口收起')
+    await click('对照小镇')
+    const labels=await words()
+    assert.ok(labels.includes('小镇手册') && !modes.some(m=>labels.includes(m.name)),'手册中无重复的环境入口')
+    const closeBook=await page.evaluate(()=>q.icons.findLast(i=>i.id==='close'))
+    await tap(closeBook.x,closeBook.y)
+    // Compact phone, all stops and all three automatic modes remain directly touchable.
+    await page.setViewportSize({width:320,height:568})
+    await page.evaluate(()=>q.resize(320,568,2))
+    await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.innerWidth===320)
+    await paint()
+    const compact=await mainButtons(manual)
+    for(const mode of modes) {
+      await header(mode)
+      const track=await rail(mode), first=track.marks[0]
+      assert.ok(track.marks.every(i=>i.x-i.w/2>=0 && i.x+i.w/2<=320))
+      await tap(first.x,first.y)
+      assert.equal((await prefs())[mode.key],mode.ids[0],'点击首档，存储自动模式')
+      assert.equal((await live())[mode.key],mode.ids[0],'渲染使用对应自动模式')
+      await snap(track.point(0))
+    }
+    await shots('微信版-小屏天气滑条')
+    const track=await rail(weather), beforeCancel=await writes(), beforeWeather=await live()
+    const storm=track.point(weather.ids.indexOf('storm'))
+    await touch('Start',track.point(0))
+    await touch('Move',storm)
+    assert.equal((await live()).weather,'storm')
+    await touch('Cancel',storm)
+    assert.ok(await closed(),'微信系统触摸取消应收起弹层')
+    assert.equal((await live()).weather,'auto')
+    assert.equal((await live()).kind,beforeWeather.kind,'取消后恢复预览前的自然天气')
+    assert.equal(await writes(),beforeCancel,'取消不保存')
+    const wings=await page.evaluate(()=>q.icons.find(i=>i.id==='wings'))
+    await tap(wings.x,wings.y)
+    await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null)
+    const orientation=await eye()
+    await header(time)
+    const flightRail=await rail(time), night=flightRail.point(time.ids.indexOf('night'))
+    const flightWrites=await writes()
+    await touch('Start',flightRail.point(0))
+    await touch('Move',night)
+    assert.equal((await live()).time,'night')
+    await page.evaluate(()=>{q.emit('Hide');q.emit('Show',{})})
+    await paint()
+    assert.equal((await live()).time,'run','切后台打断拖动后恢复昼夜流逝')
+    assert.equal(await writes(),flightWrites)
+    assert.ok(await closed())
+    const direction=await eye()
+    assert.ok(direction && Math.abs(direction.yaw-orientation.yaw)<1e-6 && Math.abs(direction.pitch-orientation.pitch)<1e-6,'飞行中拖动滑条不旋转镜头')
+    await click('回到全岛')
+    assert.equal(await eye(),null)
+    assert.equal((await state())[0].code,startCode)
+    const partialReads=await page.evaluate(()=>q.partialReads)
+    assert.ok(partialReads.some(r=>r.height<r.canvasHeight/2),'滑块移动应在离屏 HUD 上读取局部像素')
+    await page.setViewportSize({width:device.width,height:device.height})
+    await launch()
+    await mainButtons(automatic)
+    for(const m of modes)assert.equal((await live())[m.key],automatic[m.key],'自动模式重启后仍然生效')
+    assert.deepEqual(faults,[])
+    assert.deepEqual(await page.evaluate(()=>q.modals),[])
+    return {
+      citySha256,normal,compact,manual,automatic,evidence,
+      hudPartialReads:partialReads.slice(0,3),faults,checks:[
+        '三条轨道按原作顺序显示全部刻度，实际触摸拖动实时改变渲染信号和滑块像素位置',
+        '预览期间不写入设置，松手保存最近档位并吸附，重启恢复确认选择',
+        '点击刻度切换三种自动模式，系统取消与后台中断还原自动状态，重启后继续使用',
+        '滑条覆盖建造和飞行手势，小屏仍可操作全部刻度和飞行入口',
+      ]}
+  }
+  if(visual) {
+    await captureHighDpi({page,visual,device,qa,fixture,faults,sha256:createHash('sha256').update(modules.city).digest('hex')})
+  } else if(branding) {
+    const result=await checkBranding()
+    await writeFile(path.join(qa,'正式游戏名称回归.json'),JSON.stringify(result,null,2)+'\n')
+    console.log(JSON.stringify({citySha256:result.citySha256,checked:result.checks.length,shares:result.shares,faults},null,2))
+  } else if(controls) {
+    const result=await checkClimateControls()
+    await writeFile(path.join(qa,'时间季节天气滑条回归.json'),JSON.stringify(result,null,2)+'\n')
+    console.log(JSON.stringify(result,null,2))
+  } else {
+  await open()
+  // Start with one fixed historical town and prove that the onShow share callback can import it.
+  await page.evaluate(code=>q.emit('Show',{query:{town:code}}),fixture.code)
+  await page.waitForFunction(()=>q.letters.some(w=>w.t==='导入的小镇'),null,{timeout:45000})
+  steps.push('启动、微信分享参数导入旧版小镇')
+  const original=await state()
+  assert.ok(original.length)
+  await click('房屋')
+  let placed=null
+  for(const point of [[195,385],[198,354],[165,383],[204,422],[180,359],[140,410]]) {
+    await tap(...point)
+    const after=await state()
+    if(after[0]?.code!==original[0].code){placed=after[0].code;break}
+  }
+  if(!placed){console.error(await words(),await page.evaluate(()=>[q.modals,Object.keys(localStorage)]));await shots('调试-放置')}
+  assert.ok(placed,'点按城镇应放下一栋房屋')
+  await tap(26,592);assert.equal((await state())[0].code,original[0].code,'撤销')
+  await tap(70,592);assert.equal((await state())[0].code,placed,'重做')
+  steps.push('触摸放置房屋、撤销、重做、切后台保存')
+  await open()
+  assert.equal((await state())[0].code,placed)
+  steps.push('关闭重开恢复最后编辑')
+  await shots('微信版-建造画面')
+  await click('导入的小镇');await click('分享迁移');await click('复制小镇代码')
+  assert.equal(await page.evaluate(()=>q.clip),placed)
+  await click('导入的小镇');await click('分享迁移');await click('分享给好友')
+  await page.waitForFunction(()=>!!q.card)
+  checkShareTitle(await page.evaluate(()=>q.card.title),original[0].name)
+  assert.ok(await page.evaluate(()=>q.card.imageUrl.startsWith('data:image/jpeg')))
+  steps.push('复制完整存档、生成明信片并构造微信分享卡片')
+  await click('飞行')
+  await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null)
+  await click('回到全岛')
+  steps.push('飞行进入与返回全岛')
+  await click('导入的小镇');await click('发现图鉴')
+  await shots('微信版-发现图鉴')
+  steps.push('游戏内中文图鉴')
+  assert.deepEqual(faults,[])
+  assert.deepEqual(await page.evaluate(()=>q.modals.filter(s=>s!=='分享这座大城镇')),[])
+  const result={type:'本地微信接口适配器 + Chromium WebGL 2',steps,fixture:fixture.name,faults}
+  await writeFile(path.join(qa,'整包回归.json'),JSON.stringify(result,null,2)+'\n')
+  console.log(JSON.stringify(result,null,2))
+  }
+} catch(e) {
+  console.error(e)
+  process.exitCode=1
+} finally { await browser.close() }

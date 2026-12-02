@@ -16,6 +16,7 @@ type NativeStorage = {
 const STATE_KEY = 'little-city.state.v1';
 const TOWN_PREFIX = 'little-city.library.v1.';
 const STORAGE_MIN_VERSION = 9460;
+const STORAGE_STARTUP_TIMEOUT_MS = 4000;
 
 let activeStorage: CityStorage | null = null;
 let activeTownLibrary: TownLibrary | null = null;
@@ -30,7 +31,7 @@ export function storage(): CityStorage | null {
   }
 }
 
-/** Wait for the platform to acknowledge queued writes before an intentional reload. */
+/** Wait for the platform to acknowledge queued writes, retrying any failed snapshot. */
 export const flushStorage = (): Promise<boolean> => isMiniTool ? waitForWrite() : Promise.resolve(true);
 
 export function nativeTownLibrary(): TownLibrary | null {
@@ -60,24 +61,40 @@ function decodeState(raw: unknown): Record<string, string> {
   return decoded;
 }
 
+async function readInitialStorage(expired: () => boolean) {
+  const version = await getClientVersion();
+  if (expired()) return null;
+  const bridge = getMiniTool();
+  if (version === null || version < STORAGE_MIN_VERSION || !bridge
+    || !['getStorageInfo', 'getStorage', 'setStorage', 'removeStorage'].every((method) => typeof bridge[method] === 'function')) return null;
+  const api = bridge as unknown as NativeStorage;
+  const info = await api.getStorageInfo();
+  if (expired()) return null;
+  confirm(info, 'getStorageInfo');
+  if (!Array.isArray(info.keys) || !info.keys.every((key) => typeof key === 'string')) throw new Error('未能读取存档目录');
+  const keys = new Set(info.keys);
+  const rawState = keys.has(STATE_KEY) ? await readData(api, STATE_KEY) : undefined;
+  if (expired()) return null;
+  if (rawState === null) throw new Error('存档目录中的小镇无法读取');
+  return { api, keys, data: decodeState(rawState ?? null) };
+}
+
 export async function initStorage(onFailure: () => void): Promise<void> {
   if (!isMiniTool) return;
+  const expiresAt = Date.now() + STORAGE_STARTUP_TIMEOUT_MS;
+  const expired = (): boolean => Date.now() >= expiresAt;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const version = await getClientVersion();
-    const bridge = getMiniTool();
-    if (version === null || version < STORAGE_MIN_VERSION || !bridge
-      || !['getStorageInfo', 'getStorage', 'setStorage', 'removeStorage'].every((method) => typeof bridge[method] === 'function')) {
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), STORAGE_STARTUP_TIMEOUT_MS);
+    });
+    // A late response must never attach storage to a town that already started without it.
+    const initial = await Promise.race([readInitialStorage(expired), deadline]);
+    if (!initial || expired()) {
       onFailure();
       return;
     }
-    const api = bridge as unknown as NativeStorage;
-    const info = await api.getStorageInfo();
-    confirm(info, 'getStorageInfo');
-    if (!Array.isArray(info.keys) || !info.keys.every((key) => typeof key === 'string')) throw new Error('未能读取存档目录');
-    const keys = new Set(info.keys);
-    const rawState = keys.has(STATE_KEY) ? await readData(api, STATE_KEY) : undefined;
-    if (rawState === null) throw new Error('存档目录中的小镇无法读取');
-    const data = decodeState(rawState ?? null);
+    const { api, keys, data } = initial;
 
     const write = async (key: string, value: unknown): Promise<void> => {
       confirm(await api.setStorage({ key, data: JSON.stringify(value) }), 'setStorage');
@@ -88,34 +105,38 @@ export async function initStorage(onFailure: () => void): Promise<void> {
     // replace the pending snapshot with the newest state instead of queuing old ones.
     let changed = false;
     let ready: Promise<boolean> | null = null;
-    let confirmed = true;
-    const schedule = (): void => {
-      changed = true;
-      if (ready) return;
+    const flush = (): Promise<boolean> => {
+      if (ready) return ready;
+      if (!changed) return Promise.resolve(true);
       ready = Promise.resolve().then(async () => {
         try {
           while (changed) {
             changed = false;
-            confirmed = false;
             await write(STATE_KEY, data);
-            confirmed = true;
           }
           return true;
         } catch {
+          // Keep the latest snapshot pending for the next save or explicit flush.
+          changed = true;
           onFailure();
           return false;
         } finally {
           ready = null;
         }
       });
+      return ready;
     };
-    waitForWrite = () => ready ?? Promise.resolve(confirmed);
+    const schedule = (): void => {
+      changed = true;
+      void flush();
+    };
+    waitForWrite = flush;
     activeStorage = {
       getItem(key) {
         return data[key] ?? null;
       },
       setItem(key, value) {
-        if (confirmed && data[key] === value) return;
+        if (!changed && data[key] === value) return;
         data[key] = value;
         schedule();
       },
@@ -161,5 +182,7 @@ export async function initStorage(onFailure: () => void): Promise<void> {
   } catch {
     // When a load fails, this session can still play. It cannot overwrite the unseen data.
     onFailure();
+  } finally {
+    clearTimeout(timer);
   }
 }

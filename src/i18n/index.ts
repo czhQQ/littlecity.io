@@ -49,7 +49,7 @@ export type Table = Record<string, Entry>;
 
 let lang: Lang = 'en';
 let table: Table = {};
-let rules: Intl.PluralRules | null = null;
+const rules = new Map<Lang, Intl.PluralRules>();
 
 const isLang = (s: string | null | undefined): s is Lang => !!s && (LANGS as readonly string[]).includes(s);
 
@@ -103,7 +103,6 @@ export async function loadLanguage(want: Lang): Promise<Lang> {
 export function setLanguage(l: Lang, t: Table = {}): void {
   lang = l;
   table = l === 'en' ? {} : t;
-  rules = null;
   if (typeof document !== 'undefined') document.documentElement.lang = l === 'zh' ? 'zh-Hans' : l;
 }
 
@@ -117,8 +116,20 @@ export function locale(): string {
   return LOCALE[lang];
 }
 
-function pluralRules(): Intl.PluralRules {
-  return (rules ??= new Intl.PluralRules(LOCALE[lang]));
+function pluralCategory(language: Lang, n: number): Intl.LDMLPluralRule {
+  if (typeof Intl.PluralRules === 'function') {
+    let formatter = rules.get(language);
+    if (!formatter) {
+      formatter = new Intl.PluralRules(LOCALE[language]);
+      rules.set(language, formatter);
+    }
+    return formatter.select(n);
+  }
+  // The game's count strings use one/other. Chrome 61 has no native PluralRules.
+  if (language === 'zh' || language === 'ja' || language === 'ko') return 'other';
+  const absolute = Math.abs(n);
+  if (language === 'fr' || language === 'pt') return absolute < 2 ? 'one' : 'other';
+  return absolute === 1 ? 'one' : 'other';
 }
 
 /** A number written the language's way (digit grouping). */
@@ -135,11 +146,11 @@ export function t(line: string | Plural, vars?: Vars): string {
   const n = Number(vars?.n ?? 0);
   const hit = table[line.other];
   if (hit && typeof hit === 'object') {
-    const form = hit[pluralRules().select(n)] ?? hit.other;
+    const form = hit[pluralCategory(lang, n)] ?? hit.other;
     if (form) return fill(form, vars, num);
   }
   if (typeof hit === 'string') return fill(hit, vars, num);
-  const en = new Intl.PluralRules('en').select(n) === 'one' && line.one ? line.one : line.other;
+  const en = pluralCategory('en', n) === 'one' && line.one ? line.one : line.other;
   return fill(en, vars, num);
 }
 
