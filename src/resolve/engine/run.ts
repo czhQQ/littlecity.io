@@ -106,7 +106,7 @@ interface StageEnv {
   outPerRule?: boolean;
 }
 
-function runParts(rules: readonly Rule[], env: StageEnv): void {
+function* runParts(rules: readonly Rule[], env: StageEnv): Generator<void, void> {
   const sorted = sortedRules(rules);
   const { ctx, claims, inherited, opts } = env;
   // One emitter per rule when it does not depend on the candidate (the shape stage).
@@ -114,6 +114,7 @@ function runParts(rules: readonly Rule[], env: StageEnv): void {
   const seed = ctx.seed;
   for (const part of env.parts) {
     env.beforePart?.(part);
+    if (env.beforePart) yield;
     for (const rule of sorted) {
       if (rule.part !== part) continue;
       if (rule.townWide && opts.skipTownWide) continue;
@@ -166,7 +167,16 @@ function runParts(rules: readonly Rule[], env: StageEnv): void {
       }
       if (opts.clock) tr.ms = opts.clock() - t0;
       env.trace.push(tr);
+      yield;
     }
+  }
+}
+
+/** Run every remaining rule for callers that need the complete plan synchronously. */
+export function finishStage<T>(steps: Generator<void, T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
   }
 }
 
@@ -341,7 +351,7 @@ export function runShapeStage(base: FactsBase, rules: readonly Rule[], opts: Res
     },
   });
 
-  runParts(rules, {
+  finishStage(runParts(rules, {
     parts: SHAPE_PARTS,
     ctx: { facts, plan, dressing: null, seed: base.world.seed },
     inherited: null,
@@ -351,7 +361,7 @@ export function runShapeStage(base: FactsBase, rules: readonly Rule[], opts: Res
     makeOut,
     reuse,
     outPerRule: true,
-  });
+  }));
 
   // A structure's hash reads its cells and their neighbours (the columns within 1), the supports
   // carrying it and its own outputs: unchanged, the hash from an earlier resolve stands.
@@ -399,12 +409,12 @@ export interface DressingHooks {
   buildNav(shape: ShapePlan, draft: DressingDraft): NavGraph;
 }
 
-export function runDressingStage(
+export function* dressingSteps(
   shape: ShapePlan,
   rules: readonly Rule[],
   hooks: DressingHooks,
   opts: ResolveOptions = {},
-): DressingPlan {
+): Generator<void, DressingPlan> {
   if (!shape.facts.shapeReady) throw new Error('runDressingStage: the shape plan is not finished');
   const props: Prop[] = [];
   const actors: Actor[] = [];
@@ -470,7 +480,7 @@ export function runDressingStage(
     },
   });
 
-  runParts(rules, {
+  yield* runParts(rules, {
     parts: DRESSING_PARTS,
     ctx: { facts: shape.facts, plan: shape, dressing: draft, seed: shape.world.seed },
     inherited: shape.claims,

@@ -34,6 +34,25 @@ function setup() {
 }
 
 describe('the game', () => {
+  test('prepared runs stay private until landing and yield to concurrent edits or a town switch', () => {
+    const { game, shown } = setup();
+    const run = game.prepareRun([place(10, 10), place(11, 10)]);
+    expect(game.world.blocks.size).toBe(0);
+    expect(shown).toHaveLength(1);
+    expect(run.shape?.world.blocks.size).toBe(2);
+    expect(run.commit()).toBe(2);
+    expect(game.shape).toBe(run.shape);
+    expect(run.commit()).toBe(0);
+    const next = game.prepareRun([place(12, 10), place(13, 10)]);
+    game.edit(place(12, 10));
+    expect(next.commit()).toBe(1);
+    expect(game.world.blocks.size).toBe(4);
+    const abandoned = game.prepareRun([place(14, 10)]);
+    game.restart({ world: emptyWorld(99), terrain: flatTerrain(99) });
+    expect(abandoned.commit()).toBe(0);
+    expect(game.world.blocks.size).toBe(0);
+  });
+
   test('shows the town at once, then after every edit, with the edit that landed', () => {
     const { game, shown } = setup();
     expect(shown).toHaveLength(1);

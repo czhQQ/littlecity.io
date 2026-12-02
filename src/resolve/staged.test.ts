@@ -6,7 +6,7 @@ import type { World } from '@/core/world';
 import { buildScenario, flatTerrain, TownBuilder } from '@/scenario';
 import { findScenario } from '@/scenario/discover';
 import { emptyWorld } from '@/world/world';
-import { resolveShape } from './index';
+import { resolveDressing, resolveShape } from './index';
 import { createStagedResolver, diffShapes } from './staged';
 
 const terrain = flatTerrain(8);
@@ -14,6 +14,21 @@ const start = new TownBuilder(emptyWorld(8), terrain).house(10, 10, { floors: 2,
 const add = (w: World, x: number, z: number): World => new TownBuilder(w, terrain).put('auto', x, z).world;
 
 describe('staged resolve', () => {
+  test('sliced dressing publishes one complete result only for the newest town', () => {
+    const resolver = createStagedResolver(terrain);
+    resolver.update(start);
+    const nextFrame = () => true;
+    expect(resolver.poll(nextFrame)).toBeNull();
+    const newest = resolver.update(add(start, 20, 20));
+    let result = resolver.poll(nextFrame);
+    let steps = 0;
+    while (!result && steps++ < 1000) result = resolver.poll(nextFrame);
+    expect(steps).toBeGreaterThan(1);
+    expect(result?.shape).toBe(newest);
+    expect(result?.dressing).toEqual(resolveDressing(newest));
+    expect(resolver.poll()).toBeNull();
+  });
+
   test('staged resolve drops stale dressing: the newest edit wins, nothing flickers back', () => {
     const r = createStagedResolver(terrain);
     expect(r.shape).toBeNull();

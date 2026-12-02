@@ -26,6 +26,8 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
   const paint = new Paint(ctx, () => { dirty = true; }, iconImage);
   let view = initial;
   let state: HudState = { ...defaultState };
+  let populationRect: Rect | undefined;
+  let populationChanged = false;
   const climate = new ClimateSlider(dispatch);
   let anchors: {mode:ClimateMode; rect:Rect}[] = [];
   let drawer: DrawerId = 'build', trayOffset = 0, trayMax = 0, pageOffset = 0, pageMax = 0;
@@ -63,7 +65,8 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     state = {...state,...next};
     // Mood and event text are visible only in the handbook. Do not copy the
     // whole high-density HUD texture when an offscreen statistic changes.
-    if (page()==='menu' || changed.some(key=>key!=='mood' && key!=='townEvent')) dirty=true;
+    if (page()==='menu' || changed.some(key=>key!=='population' && key!=='mood' && key!=='townEvent')) dirty=true;
+    else if (changed.includes('population')) populationChanged=true;
   }
   function open(name: Page, root = true) {
     climate.close();
@@ -108,6 +111,10 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     paint.text('前',stickCX,stickCY-31,11,muted,'center'); paint.text('后',stickCX,stickCY+31,11,muted,'center');
     paint.text('‹',stickCX-32,stickCY,19,muted,'center'); paint.text('›',stickCX+32,stickCY,19,muted,'center');
     paint.circle(stickCX+stickX*25,stickCY-stickY*25,16,'#bad5a9',ink,1.5);
+  }
+  function populationWidth(label: string) {
+    paint.font(12);
+    return Math.ceil(ctx.measureText(label).width)+32;
   }
   function home(left:number,right:number,top:number,bottom:number) {
     const available = right-left;
@@ -154,10 +161,11 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     let contentBottom=under+buttonH;
     if(!state.flying && (state.population??0)>0) {
       const count='居民 '+state.population;
-      paint.font(12); const pillW=Math.ceil(ctx.measureText(count).width)+32;
+      const pillW=populationWidth(count);
       const beside=menuLimit-(left+menuW+6)>=pillW;
       const pos=beside ? {x:left+menuW+6,y:menuY+5} : afterControls(pillW);
       const r={...pos,w:pillW,h:28};
+      populationRect=r;
       contentBottom=Math.max(contentBottom,r.y+r.h);
       paint.box(r,paper,line,12); paint.icon('people',r.x+5,r.y+4,20);
       paint.text(count,r.x+26,r.y+14,12);
@@ -432,6 +440,18 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     if(notice && now>=noticeUntil){notice='';dirty=true;}
     const scaleX=canvas.width/view.width, scaleY=canvas.height/view.height;
     climate.update(readPosition);
+    let patch: Rect | undefined;
+    if (populationChanged) {
+      populationChanged=false;
+      const r=populationRect;
+      if (!dirty && !stickChanged && !page() && !climate.mode && r && (state.population??0)>0 &&
+          populationWidth('居民 '+state.population)===r.w) {
+        // Layout is unchanged. Include the antialiased border and every overlay over it.
+        const x=Math.max(0,Math.floor((r.x-2)*scaleX)), y=Math.max(0,Math.floor((r.y-2)*scaleY));
+        patch={x,y,w:Math.min(canvas.width,Math.ceil((r.x+r.w+2)*scaleX))-x,
+          h:Math.min(canvas.height,Math.ceil((r.y+r.h+2)*scaleY))-y};
+      } else dirty=true;
+    }
     if (stickChanged) {
       stickChanged=false;
       if (!dirty && stickIsolated && state.flying && !page() && !climate.mode && !state.busy && !notice) {
@@ -445,14 +465,21 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
       }
       dirty=true;
     }
-    if(!dirty){
+    if(!dirty && !patch){
       if(!climate.changed(scaleX))return false;
       climate.paint(paint,scaleX,true);
       const r=climate.box, x=Math.max(0,Math.floor((r.x-2)*scaleX)), y=Math.max(0,Math.floor((r.y-2)*scaleY));
       return {x,y,w:Math.min(canvas.width,Math.ceil((r.x+r.w+4)*scaleX))-x,h:Math.min(canvas.height,Math.ceil((r.y+r.h+6)*scaleY))-y};
     }
-    dirty=false; hits=[]; clipHit=null; privacyButton=undefined;
-    ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,canvas.width,canvas.height);
+    // A very short viewport can lay the hint or a dialog across the pill. Paint its
+    // complete antialiased outline in that case; only the pill's pixels need uploading.
+    const clipPatch=patch && populationRect && populationRect.y+populationRect.h+2<clearTo;
+    dirty=false; hits=[]; clipHit=null; privacyButton=undefined; populationRect=undefined;
+    ctx.setTransform(1,0,0,1,0,0);
+    if (patch && clipPatch) {
+      paint.clip(patch);
+      ctx.clearRect(patch.x,patch.y,patch.w,patch.h);
+    } else ctx.clearRect(0,0,canvas.width,canvas.height);
     ctx.setTransform(scaleX,0,0,scaleY,0,0);
     const safe=view.safeArea, left=Math.max(0,safe?.left ?? 0)+8, right=Math.min(view.width,safe?.right || view.width)-8;
     const top=Math.max(0,safe?.top ?? 0), bottom=Math.min(view.height,safe?.bottom || view.height)-8;
@@ -483,6 +510,10 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     if(climate.mode) {
       climate.paint(paint,scaleX);
       clearFrom=Math.max(clearFrom,climate.box.y+climate.box.h+8);
+    }
+    if (patch) {
+      if (clipPatch) ctx.restore();
+      return patch;
     }
     // Sheets and growth screens dim the whole canvas. On the island the ocean
     // between the upper and lower controls contains no HUD pixels to blend.

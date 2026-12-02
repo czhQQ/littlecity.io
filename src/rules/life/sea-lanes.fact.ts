@@ -169,9 +169,14 @@ function laneFrom(kind: 'loop' | 'shuttle', points: [number, number][], width: n
   };
 }
 
-/**
- * The lane for a terrain and the blocks standing on it. Pure.
- */
+// An inland edit leaves the sailing geometry unchanged. Keep only its last obstacle bitmap
+// and lane, without retaining a World, Terrain or ShapePlan from an earlier edit.
+let previousLane: {
+  obstacle: Uint8Array; cx: number; cz: number; seed: number;
+  clear: number; edge: number; min: number; lane: SeaLane;
+} | undefined;
+
+/** The lane for a terrain and the blocks standing on it. */
 export function computeLane(terrain: Terrain, kinds: ReadonlyMap<CellKey, Kind>): SeaLane {
   const obstacle = new Uint8Array(SIZE_X * SIZE_Z);
   let cx = 0, cz = 0, land = 0;
@@ -193,11 +198,21 @@ export function computeLane(terrain: Terrain, kinds: ReadonlyMap<CellKey, Kind>)
     cx /= land;
     cz /= land;
   }
+  const { laneClear: clear, laneEdge: edge, laneMin: min } = BOATS;
+  const last = previousLane;
+  if (last && last.seed === terrain.seed && last.cx === cx && last.cz === cz &&
+      last.clear === clear && last.edge === edge && last.min === min &&
+      obstacle.every((value, i) => value === last.obstacle[i])) return last.lane;
+  const lane = traceLane(obstacle, cx, cz, terrain.seed, clear, edge, min);
+  previousLane = { obstacle, cx, cz, seed: terrain.seed, clear, edge, min, lane };
+  return lane;
+}
+
+function traceLane(obstacle: Uint8Array, cx: number, cz: number, seed: number, clear: number, edge: number, min: number): SeaLane {
   // Which way round the boats go is the island's own: half of all islands are sailed each way.
-  const reverse = (terrain.seed & 1) === 1;
-  const need = BOATS.laneClear + MARGIN;
+  const reverse = (seed & 1) === 1;
+  const need = clear + MARGIN;
   const field = distanceField(obstacle, need + 1);
-  const edge = BOATS.laneEdge;
   const clearAt = (x: number, z: number): boolean => x >= edge && z >= edge && x <= SIZE_X - edge && z <= SIZE_Z - edge && sample(field, x, z) >= need;
 
   // ── each bearing: the clear stretch [lo, hi] of its ray, measured from the middle ──
@@ -249,7 +264,7 @@ export function computeLane(terrain: Terrain, kinds: ReadonlyMap<CellKey, Kind>)
         const t = s / steps;
         const x = p[0] + (q[0] - p[0]) * t, z = p[1] + (q[1] - p[1]) * t;
         if (x < edge - 1e-6 || z < edge - 1e-6 || x > SIZE_X - edge + 1e-6 || z > SIZE_Z - edge + 1e-6) return false;
-        if (sample(field, x, z) < BOATS.laneClear + MARGIN * 0.5) return false;
+        if (sample(field, x, z) < clear + MARGIN * 0.5) return false;
       }
     }
     return true;
@@ -298,7 +313,7 @@ export function computeLane(terrain: Terrain, kinds: ReadonlyMap<CellKey, Kind>)
   for (let i = bestLen - 2; i >= 1; i--) pts.push(at(i, mid[i]! - half[i]!));
   let reach = 0;
   for (let i = 0; i + 1 < bestLen; i++) reach += Math.hypot(at(i + 1, mid[i + 1]!)[0] - at(i, mid[i]!)[0], at(i + 1, mid[i + 1]!)[1] - at(i, mid[i]!)[1]);
-  if (reach < BOATS.laneMin || !sound(pts)) return NO_LANE;
+  if (reach < min || !sound(pts)) return NO_LANE;
   let width = Infinity;
   for (let i = 1; i < bestLen - 1; i++) width = Math.min(width, half[i]! * 2);
   return laneFrom('shuttle', pts, width, reverse);

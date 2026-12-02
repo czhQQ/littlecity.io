@@ -112,6 +112,8 @@ export interface TownView {
    * it changed now but leaves what was already waiting, and kept its cells and edges, waiting.
    */
   setTown(shape: ShapePlan, dressing: DressingPlan | null, opts?: { spread?: boolean | 'waiting' }): void;
+  /** Build changed CPU meshes ahead of a growth landing, without changing the visible town. */
+  prepareTown?(shape: ShapePlan): Generator<void>;
   /** Delivers the dressing for the shape last passed to setTown. */
   setDressing(dressing: DressingPlan): void;
   /**
@@ -119,7 +121,7 @@ export interface TownView {
    * seen (life hides some as it syncs: the festival's lights, the plan's own people), so call this after
    * life.sync to pay for it there; render() draws whatever is left.
    */
-  drawSeen?(): void;
+  drawSeen?(budgetMs?: number): void;
   setGhost(ghost: Ghost | null): void;
 
   getCamera(): CameraPose;

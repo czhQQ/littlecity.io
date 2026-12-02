@@ -12,7 +12,7 @@ function frameStats(intervals) {
 
 // Load the shipped game in its native host shim. Time a real response to a
 // pinch, then sample completed game frames rather than the browser's idle RAF.
-export async function measureTapPerformance(page, viewport) {
+export async function measureTapPerformance(page, viewport, { historical = false } = {}) {
   await page.goto('http://littlecity.test')
   await page.evaluate(() => {
     const host = window.q.host
@@ -60,6 +60,11 @@ export async function measureTapPerformance(page, viewport) {
       finishDraw(gl)
       result.firstDrawMs = performance.now()-result.start
       result.firstTriangles = view.stats().triangles
+      const setTown = view.setTown
+      view.setTown = function (shape, ...args) {
+        result.townSeed ??= shape.world.seed
+        return setTown.call(this, shape, ...args)
+      }
       const draw = view.render
       result.transitionFrames=[performance.now()]
       view.render = function(...args) {
@@ -76,7 +81,7 @@ export async function measureTapPerformance(page, viewport) {
       }
       const tryPinch = () => {
         if (result.interactiveMs !== undefined) return
-        if (!window.q.select('马上完成')) {
+        if (!window.q.letters.some(word => word.t === '马上完成')) {
           result.originalZoom ??= view.getCamera().zoom
           result.pinch('Start',55)
           result.pinch('Move',78)
@@ -163,6 +168,54 @@ export async function measureTapPerformance(page, viewport) {
     null,{timeout:180000})
   const flightDetail=await waitForDetail()
   const flight=await sample('flight')
-  const fpsRequests=await page.evaluate(()=>window.tapMetrics.fpsRequests)
-  return {viewport,startup,builderDetail,builder,pinch,flightDetail,flight,fpsRequests}
+  let manualBuild
+  if (historical) {
+    assert.ok(await page.evaluate(() => window.q.select('回到全岛')))
+    await page.waitForFunction(() => window.q.letters.some(word => word.t === '房屋'))
+    const edits = await page.evaluate(async () => {
+      const q = window.q, metrics = window.tapMetrics
+      const view = window.GameGlobal.littleCityEnvironment.__lc.view
+      const setTown = view.setTown
+      let changes = 0, attempts = 0
+      const latencies = []
+      view.setTown = function (...args) {
+        changes++
+        return setTown.apply(this, args)
+      }
+      try {
+        q.select('房屋')
+        metrics.frames = [performance.now()]
+        for (const y of [0.48, 0.52, 0.46, 0.55]) {
+          for (const x of [0.50, 0.44, 0.56, 0.38, 0.62]) {
+            const before = changes, start = performance.now()
+            attempts++
+            q.tap(window.innerWidth * x, window.innerHeight * y)
+            // The game RAF is already queued before this one. Wait until
+            // the game's own render hook records a frame after this edit.
+            while (metrics.frames.at(-1) <= start) {
+              if (performance.now() - start > 5000) throw new Error('Town stopped rendering after a house tap')
+              await new Promise(requestAnimationFrame)
+            }
+            if (changes > before) latencies.push(metrics.frames.at(-1) - start)
+            await new Promise(done => setTimeout(done, 220))
+          }
+        }
+        const frames = metrics.frames
+        return { attempts, latencies, intervals: frames.slice(1).map((t, i) => t - frames[i]) }
+      } finally {
+        view.setTown = setTown
+        metrics.frames = null
+      }
+    })
+    assert.ok(edits.latencies.length >= 3, 'House taps must change the live historical town')
+    const times = edits.latencies.sort((a, b) => a - b)
+    manualBuild = { attempts: edits.attempts, accepted: times.length,
+      tapToRenderP50Ms: Number(times[Math.ceil(times.length * 0.5) - 1].toFixed(2)),
+      tapToRenderP95Ms: Number(times[Math.ceil(times.length * 0.95) - 1].toFixed(2)),
+      ...frameStats(edits.intervals) }
+  }
+  const { townSeed, fpsRequests } = await page.evaluate(() => ({
+    townSeed: window.tapMetrics.townSeed, fpsRequests: window.tapMetrics.fpsRequests,
+  }))
+  return {viewport,townSeed,startup,builderDetail,builder,pinch,flightDetail,flight,manualBuild,fpsRequests}
 }

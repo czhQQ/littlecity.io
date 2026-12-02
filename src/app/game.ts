@@ -58,6 +58,8 @@ export interface Game {
    * a time: working the town out costs the same for one as for ten).
    */
   editRun(edits: readonly Edit[]): number;
+  /** Resolve a growing town's next pieces ahead of their landing. Until commit the old world stays playable. */
+  prepareRun(edits: readonly Edit[]): { shape: ShapePlan | null; commit(): number };
   /** Opens a batch: the edits until end() are one undo step. */
   begin(): void;
   end(): void;
@@ -83,7 +85,7 @@ export interface Game {
   /** A what-if shape for the ghost preview. Changes nothing. */
   preview(world: World): ShapePlan;
   /** Once per frame: the dressing for the newest world when it is ready, else null. */
-  poll(): { shape: ShapePlan; dressing: DressingPlan } | null;
+  poll(shouldYield?: () => boolean): { shape: ShapePlan; dressing: DressingPlan } | null;
   /** A different town altogether (new island, a loaded town): history starts over. */
   restart(start: GameStart): void;
   /** Resolves and shows the same world again (style values changed). */
@@ -99,9 +101,9 @@ export function createGame(start: GameStart, events: GameEvents): Game {
   /** The world when the open batch began, or null. */
   let batch: World | null = null;
 
-  const show = (next: World, landed: Edit | null, more?: readonly Edit[]): void => {
+  const show = (next: World, landed: Edit | null, more?: readonly Edit[], prepared?: ShapePlan | null): void => {
     world = next;
-    shape = resolver.update(world);
+    shape = resolver.update(world, prepared);
     if (more) events.show(shape, landed, more);
     else events.show(shape, landed);
     events.changed?.();
@@ -121,6 +123,30 @@ export function createGame(start: GameStart, events: GameEvents): Game {
     history = next;
     show(history.present, null);
     return true;
+  };
+
+  const runEdits = (edits: readonly Edit[], prepare: boolean) => {
+    const base = world;
+    const originalResolver = resolver;
+    let next = base;
+    const done: Edit[] = [];
+    for (const edit of edits) {
+      if (!canApply(next, terrain, edit).ok) continue;
+      next = applyEdit(next, terrain, edit);
+      done.push(edit);
+    }
+    const preview = prepare && done.length ? resolver.prepare(next) : null;
+    let committed = false;
+    const commit = (): number => {
+      if (committed || originalResolver !== resolver) return 0;
+      committed = true;
+      if (world !== base) return runEdits(edits, false).commit();
+      if (!done.length) return 0;
+      if (batch === null) history = pushHistory(history, next);
+      show(next, done[0]!, done.slice(1), preview);
+      return done.length;
+    };
+    return { shape: preview, commit };
   };
 
   shape = resolver.update(world);
@@ -154,19 +180,8 @@ export function createGame(start: GameStart, events: GameEvents): Game {
       show(next, null);
       return n;
     },
-    editRun(edits) {
-      let next = world;
-      const done: Edit[] = [];
-      for (const e of edits) {
-        if (!canApply(next, terrain, e).ok) continue;
-        next = applyEdit(next, terrain, e);
-        done.push(e);
-      }
-      if (done.length === 0) return 0;
-      if (batch === null) history = pushHistory(history, next);
-      show(next, done[0]!, done.slice(1));
-      return done.length;
-    },
+    editRun: (edits) => runEdits(edits, false).commit(),
+    prepareRun: (edits) => runEdits(edits, true),
     begin() {
       closeBatch();
       batch = world;
@@ -199,7 +214,7 @@ export function createGame(start: GameStart, events: GameEvents): Game {
     undo: () => batch === null && canUndo(history) && step(undo(history)),
     redo: () => batch === null && canRedo(history) && step(redo(history)),
     preview: (w) => resolver.preview(w),
-    poll: () => resolver.poll(),
+    poll: (shouldYield) => resolver.poll(shouldYield),
     restart(next) {
       batch = null;
       terrain = next.terrain;

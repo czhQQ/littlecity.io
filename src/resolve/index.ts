@@ -11,7 +11,7 @@
 import type { Terrain, World } from '@/core/world';
 import type { ResolveOptions } from './engine/api';
 import { allRules } from './engine/discover';
-import { runDressingStage, runShapeStage } from './engine/run';
+import { dressingSteps, finishStage, runShapeStage } from './engine/run';
 import { islandOf } from '@/terrain/land';
 import { resolveKinds } from './kinds';
 import { buildNav } from './nav';
@@ -37,8 +37,13 @@ export function resolveShape(w: World, t: Terrain, opts: ResolveOptions = {}): S
 }
 
 export function resolveDressing(shape: ShapePlan, opts: ResolveOptions = {}): DressingPlan {
+  return finishStage(resolveDressingSteps(shape, opts));
+}
+
+export function* resolveDressingSteps(shape: ShapePlan, opts: ResolveOptions = {}): Generator<void, DressingPlan> {
   // A ruin houses nobody and carries no dressing (mischief, design section 13b).
-  return withoutRuinedDressing(shape, runDressingStage(shape, opts.rules ?? allRules(), { buildNav }, opts));
+  const plan = yield* dressingSteps(shape, opts.rules ?? allRules(), { buildNav }, opts);
+  return withoutRuinedDressing(shape, plan);
 }
 
 /** Both stages at once (tests, tools, screenshots). */

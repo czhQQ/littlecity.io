@@ -35,7 +35,9 @@ function damaged(kind: PlacedKind, ruin: number, floors = 2) {
   const f = kind === 'house' || kind === 'tower' || kind === 'lighthouse' || kind === 'windmill' || kind === 'pillar' ? floors : 1;
   b.stack(kind, 10, 10, { floors: f, w: kind === 'house' ? 2 : 1, color: 2 });
   b.house(12, 10, { color: 4 });
-  for (const [c] of b.world.blocks) if (b.world.blocks.get(c)!.kind === kind && (kind !== 'house' || c % 64 < 12)) b.edit({ type: 'setRuin', cell: c, ruin });
+  for (const [c, block] of b.world.blocks) {
+    if (ruin && block.kind === kind && (kind !== 'house' || c % 64 < 12)) b.edit({ type: 'setRuin', cell: c, ruin });
+  }
   const shape = resolveShape(b.world, terrain);
   const s = [...shape.structures.values()].find((x) => x.kind === kind && x.cells.some((c) => (c & 63) === 10))!;
   return { shape, s };
@@ -115,6 +117,16 @@ describe('the intact drawing is kept apart from its damage', () => {
       reg.build(s, shape, allParts());
     }
     expect(calls).toBe(1);
+  });
+
+  test('a prepared growth cannot replace or clear the visible damage drawing', () => {
+    const base = allGenerators() as GeneratorRegistry & { intact: GeneratorRegistry };
+    const reg = withDamage(base.intact);
+    const old = damaged('house', A), next = damaged('house', B), healthy = damaged('house', 0);
+    const original = reg.build(old.s, old.shape, allParts());
+    expect(reg.prepare?.(next.s, next.shape, allParts())).toBeNull();
+    expect(reg.prepare?.(healthy.s, healthy.shape, allParts())).toBeNull();
+    expect(reg.peek(old.s.id)?.out).toBe(original);
   });
 
   test('the same hash returns the same output', () => {

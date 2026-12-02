@@ -604,7 +604,7 @@ try {
       ]}
   }
   if(performanceRun) {
-    const metrics=await measureTapPerformance(page,device)
+    const metrics=await measureTapPerformance(page,device,{historical})
     assert.deepEqual(faults,[])
     const town=historical?'旧存档':'新岛'
     const result={town,citySha256:createHash('sha256').update(modules.city).digest('hex'),...metrics}

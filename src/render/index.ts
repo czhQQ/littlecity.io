@@ -27,7 +27,7 @@ import * as THREE from 'three';
 import { allChunks, CELL_H, CHUNK, keyX, keyY, keyZ, SEA_Y, SIZE_X, SIZE_Z, type CellKey, type EdgeKey } from '@/core/grid';
 import { identity, type Mat4Like, type Vec3 } from '@/core/mat4';
 import { allStyles, styleVersion } from '@/core/style';
-import type { PartOutput } from '@/gen/api';
+import type { GenOutput, PartOutput } from '@/gen/api';
 import { createLayout, type Layout } from '@/gen/layout';
 import { MeshBuilder, parseColor, type MeshData } from '@/gen/mesh';
 import type { InstanceHandle, LifeStage, Signals, SpawnSpec } from '@/life/api';
@@ -834,6 +834,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
    * its own): together a fifth of a town's vertices, in every pass of every frame.
    */
   const unseen = new Map<string, { item: Prop | Actor; span: number }>();
+  let seenBudget: number | undefined, spentOnSeen = false;
   let spawnCounter = 0;
   let ghostKeys: string[] = [];
   let ghostSlots: number[] = [];
@@ -983,12 +984,39 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     return chunkKeyOf(keyX(c), keyZ(c));
   };
 
+  // The prepared shape is still private to its growth run; a stop, undo or new island can
+  // discard it without changing a slot or touching a live mesh.
+  type PreparedMeshes = {
+    style: number; registry: Registries;
+    structures: Map<StructureId, GenOutput>; layers: Map<string, { hash: number; out?: GenOutput }>;
+  };
+  const preparedMeshes = new WeakMap<ShapePlan, PreparedMeshes>();
+  function* prepareTown(next: ShapePlan): Generator<void> {
+    const registry = registriesFor(next);
+    if (registry.generators !== registries?.generators || registry.parts !== registries.parts) return;
+    const prepared: PreparedMeshes = { style: styleVersion(), registry, structures: new Map(), layers: new Map() };
+    preparedMeshes.set(next, prepared);
+    for (const s of next.structures.values()) {
+      if (structures.get(s.id)?.hash === s.hash) continue;
+      const mesh = registry.generators.prepare?.(s, next, registry.parts);
+      if (mesh) prepared.structures.set(s.id, mesh);
+      yield;
+    }
+    for (const layer of registry.generators.layers()) for (const chunk of allChunks()) {
+      const id = `l:${layer.layer}:${chunk.cx}:${chunk.cz}`;
+      const hash = layer.hash(chunk, next);
+      const out = layers.get(id)?.hash === hash ? undefined : layer.build(chunk, next, registry.parts);
+      prepared.layers.set(id, { hash, out });
+      yield;
+    }
+  }
+
   /** Draws a structure; true if any of its anchor frames moved (or it is new). */
-  const buildStructure = (s: Structure, next: ShapePlan): boolean => {
+  const buildStructure = (s: Structure, next: ShapePlan, prepared?: GenOutput): boolean => {
     const { generators, parts } = registries!;
     const old = structures.get(s.id);
     const t = performance.now();
-    const out = generators.build(s, next, parts);
+    const out = prepared ?? generators.build(s, next, parts);
     spent.generators += performance.now() - t;
     spent.structures++;
     spent.vertices += out.mesh.position.length / 3;
@@ -1012,6 +1040,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   /** `budget`: a spread sync may build some of its queue now (false once this frame has rebuilt). */
   const syncShape = (next: ShapePlan, spread: boolean | 'waiting' = false, budget = true): void => {
     const reg = registriesFor(next);
+    const cached = preparedMeshes.get(next);
+    const prepared = cached?.style === styleVersion() && cached.registry.parts === reg.parts &&
+      cached.registry.generators === reg.generators ? cached : undefined;
+    preparedMeshes.delete(next);
     if (!registries || reg.generators !== registries.generators || reg.parts !== registries.parts) {
       // Other generators draw this town: nothing cached applies.
       dropAll();
@@ -1040,7 +1072,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       // The player's own edit ('waiting') leaves waiting only what was already.
       const may = spread === true || (spread === 'waiting' && pending.has(s.id));
       if (may && old && sameKeys(old.cells, s.cells) && sameKeys(old.edges, s.edges)) changed.set(s.id, s);
-      else buildStructure(s, next);
+      else buildStructure(s, next, prepared?.structures.get(s.id));
     }
     // Spread (mischief): oldest first, and what does not fit in the budget keeps its old drawing;
     // render() gets to it.
@@ -1051,9 +1083,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
         const k = `${chunk.cx}:${chunk.cz}`;
         const id = `l:${layer.layer}:${k}`;
         const t = performance.now();
-        const hash = layer.hash(chunk, next);
+        const ready = prepared?.layers.get(id);
+        const hash = ready?.hash ?? layer.hash(chunk, next);
         const old = layers.get(id);
-        const out = old && old.hash === hash ? null : layer.build(chunk, next, parts);
+        const out = old && old.hash === hash ? null : ready?.out ?? layer.build(chunk, next, parts);
         spent.layers += performance.now() - t;
         if (!out) continue;
         spent.vertices += out.mesh.position.length / 3;
@@ -1134,13 +1167,16 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     it.drawn = true;
   };
   /** Draws what has come to be seen since it was planned. */
-  const drawSeen = (): void => {
+  const drawSeen = (budgetMs?: number): void => {
+    const end = budgetMs === undefined ? Infinity : performance.now() + budgetMs;
     for (const [id, { item, span }] of unseen) {
       const it = items.get(id);
       if (it && !slots.isVisible(it.slot)) continue;
       unseen.delete(id);
       if (it) drawItem(it, item, span);
+      if (budgetMs !== undefined && performance.now() >= end) return;
     }
+    seenBudget = undefined;
   };
 
   /**
@@ -1468,6 +1504,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   const view: TownView = {
     canvas,
     stage,
+    prepareTown,
 
     setTown(nextShape, nextDressing, opts) {
       // A frame that already rebuilt (mending in life.update, then the flush) spends no second budget.
@@ -1491,10 +1528,12 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       syncDressing(nextDressing);
       endRebuild(t0);
     },
-    drawSeen() {
+    drawSeen(budgetMs) {
+      seenBudget = budgetMs;
+      spentOnSeen = budgetMs !== undefined;
       if (unseen.size === 0) return;
       const t0 = performance.now();
-      drawSeen();
+      drawSeen(budgetMs);
       rebuildMs += performance.now() - t0;
       lastSpent = { ...spent };
     },
@@ -1874,7 +1913,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
         inkUniforms.uPR.value = pixelRatio / 2;
       }
 
-      drawSeen();
+      if (!spentOnSeen) drawSeen(seenBudget);
+      spentOnSeen = false;
       updateWind(signals);
       if (slots.generation !== slotGeneration) {
         slotGeneration = slots.generation;

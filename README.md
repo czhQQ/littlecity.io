@@ -1,6 +1,6 @@
 # little city
 
-## 小小城手记 · TapTap 小游戏 1.0.2
+## 小小城手记 · TapTap 小游戏 1.0.3
 
 `taptap` 分支基于微信小游戏 1.0.0。原生入口在 `taptap/game.js`，建造、飞行和环境模拟复用原版 Three.js 渲染器。游戏为中文竖屏，音乐和图鉴随包提供。小镇和偏好保存在本机，可通过「小镇手册 → 分享迁移」复制小镇代码，或导入另一台设备上的小镇。
 
@@ -20,7 +20,9 @@ npm run test:taptap
 
 TapTap 首包内含全部 110 张图鉴插图和三首钢琴曲，可离线使用。插图按界面实际展示宽度导出为 240 像素，保留透明通道。背景音乐采用单声道 MP3。更新原始媒体后，可使用 Pillow 和 FFmpeg 运行 `python scripts/compact-taptap-media.py`，刷新 `taptap/media` 下的资源。[TapTap 启动优化指南](https://developer.taptap.cn/minigameapidoc/dev/tutorial/performance/launch/launch-speed/)
 
-本地性能复测使用实际显卡。构建后运行 `npm run bench:taptap` 测固定旧存档，运行 `npm run bench:taptap -- --fresh` 测首次建岛。报告保存在 `验收/TapTap/`，记录显卡名称、首帧、首次双指缩放生效的时间，以及建造视角、连续缩放和摇杆飞行各 10 秒的帧率、长帧和内存采样。计时从本地游戏入口开始，手机下载和宿主启动耗时需另看 TapTap 真机报告。
+本地性能复测使用实际显卡。构建后运行 `npm run bench:taptap` 测固定旧存档，运行 `npm run bench:taptap -- --fresh` 测首次建岛。报告保存在 `验收/TapTap/`，记录显卡名称、首帧、首次双指缩放生效的时间，以及建造视角、连续缩放和摇杆飞行各 10 秒的帧率、长帧和内存采样。旧存档还测量连续点按盖房时的帧率，以及从有效点按到游戏绘出下一帧的时间。计时从本地游戏入口开始，手机下载和宿主启动耗时需另看 TapTap 真机报告。
+
+内部试玩使用开发包。通过 TapTap CLI 的 `test-qr-code` 为对应的 `package_id` 生成自测码，或者由测试人员点包体管理中的「自测」，用手机打开同一版游戏。确认首次建镇、连续盖房、缩放和重进存档后，再办理提审。
 
 真机调试时，用 VS Code 打开 `taptap-dist/game/`，启动 TapTap MiniGame Debugger，填写后台的小游戏 ID，再由有测试权限的 TapTap 账号在同一局域网扫码。渲染使用 WebGL 2，TapTap 在 iOS 上要求系统版本至少为 15.0。[真机调试](https://developer.taptap.cn/minigameapidoc/dev/dev-support/debugging/) · [WebGL 2 支持范围](https://developer.taptap.cn/minigameapidoc/dev/tutorial/performance/runtime/webGL-rendering/)
 

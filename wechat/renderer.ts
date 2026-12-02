@@ -41,11 +41,12 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
   const maxDisplayPixels = 4 * 1024 * 1024;
   // The town has two RGBA8 attachments, depth, and a multi-sample ink shader.
   // Budget the entire drawing separately from the device-density HUD.
-  const townBudgets = [720 * 1280, 540 * 960, 432 * 768];
+  const townBudgets = [720 * 1280, 540 * 960, 432 * 768, 360 * 640];
   let qualityLevel = 0;
   // At 19 ms the game is nearing 50 fps. The governor waits for sustained
   // pressure and trials a sharper level again after the frame cadence settles.
-  const governor = isTapTap ? createGovernor(townBudgets.length, 0, undefined, 19) : null;
+  const governor = isTapTap ? createGovernor(townBudgets.length, 0, undefined, 19,
+    { window: 800, settle: 650, waitForMotion: 800, slowShare: 0.05 }) : null;
   const displayPixelRatio = (w: number, h: number) => Math.min(
     Number.isFinite(dpr) && dpr > 0 ? dpr : 1,
     Math.sqrt(maxDisplayPixels / (w * h)),
@@ -74,6 +75,8 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
   let signals = createSignals(0);
   let life: Life | null = null;
   let dressedThisFrame = false;
+  let priorTownWorkMs = 0;
+  let townMoved = false;
   const acts = createTownMischief(view, () => shape);
   const mischief = acts.director;
 
@@ -148,24 +151,27 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
       if (e.type === 'eraseBlock') signals.emit('blockRemoved', e.cell);
     }
     if (landed) landedSignal(landed);
+    if (landed) townMoved = true;
     more?.forEach(landedSignal);
   }
-  function dress(town: { shape: ShapePlan; dressing: DressingPlan }) {
+  function dress(town: { shape: ShapePlan; dressing: DressingPlan }, sliced = false) {
     if (town.shape !== shape) return;
     view.setDressing(town.dressing);
     life?.sync(town);
-    view.drawSeen?.();
+    view.drawSeen?.(sliced ? 4 : undefined);
     flight.town(town.shape, town.dressing);
     dressedThisFrame = true;
   }
-  function frame(seconds: number, gapMs: number, building: boolean) {
+  function frame(seconds: number, gapMs: number, townWorkMs: number) {
     const dt = signals.advance(seconds);
     flight.frame(seconds);
     const eye = view.getEyeCamera();
     const camera = view.getCamera();
     if (governor && gapMs > 0 && view.started?.() !== false) {
-      const moving = !!eye || !samePose(lastCamera, camera);
-      const next = governor.frame(gapMs, moving, building || dressedThisFrame || mischief.busy);
+      const moving = townMoved || !!eye || !samePose(lastCamera, camera);
+      // The gap ends here, so it includes the previous frame's CPU work. Quiet
+      // frames between growth steps still measure the real cost of drawing the town.
+      const next = governor.frame(gapMs, moving, priorTownWorkMs >= 5, priorTownWorkMs);
       if (next !== null) {
         const prior = townPixelRatio(width, height);
         qualityLevel = next;
@@ -173,6 +179,8 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
       }
     }
     lastCamera = camera;
+    townMoved = false;
+    priorTownWorkMs = townWorkMs;
     mischief.camera = eye ? { yaw: eye.yaw, pitch: -eye.pitch } : { yaw: camera.yaw, pitch: camera.pitch };
     mischief.holdEdits = dressedThisFrame;
     try {

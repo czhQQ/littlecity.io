@@ -2,7 +2,9 @@
 // lane as geometry, and the motion stepped on the harbour fixture.
 
 import { describe, expect, test } from 'vitest';
-import { SEA_Y, SIZE_X, SIZE_Z } from '@/core/grid';
+import { columnIndex, key, SEA_Y, SIZE_X, SIZE_Z } from '@/core/grid';
+import type { Kind } from '@/core/kinds';
+import { setStyle } from '@/core/style';
 import { positionOf } from '@/core/mat4';
 import { findDuplicateFaces, triangleCount, validateMesh } from '@/gen/checks';
 import { allParts } from '@/gen/discover';
@@ -12,6 +14,7 @@ import type { Actor } from '@/resolve/plan';
 import { computeLane, obstacleDistance } from '@/rules/life/sea-lanes.fact';
 import { buildScenario } from '@/scenario';
 import { findScenario } from '@/scenario/discover';
+import { BOATS } from '@/style/boats';
 import { generateTerrain, initialWorld } from '@/terrain/terrain';
 import fxSystem from '../fx/fx.system';
 import { createLife } from '../runtime';
@@ -70,6 +73,39 @@ describe('the hulls', () => {
 });
 
 describe('the sea lane', () => {
+  test('inland buildings reuse the lane; sea obstacles, shoreline, seed and sailing settings invalidate it', () => {
+    const terrain = generateTerrain(12);
+    terrain.height.fill(0);
+    terrain.height[columnIndex(24, 24)] = 1;
+    const kinds = new Map<number, Kind>();
+    const original = computeLane(terrain, kinds);
+    expect(original.kind).toBe('loop');
+    kinds.set(key(24, 1, 24), 'house');
+    expect(computeLane(terrain, kinds)).toBe(original);
+    kinds.set(key(34, 0, 24), 'dock');
+    const dock = computeLane(terrain, kinds);
+    expect(dock.points).not.toEqual(original.points);
+    kinds.set(key(34, 1, 24), 'house');
+    expect(computeLane(terrain, kinds)).toBe(dock);
+    // Same obstacle columns, but new land under the dock moves the island's centre.
+    terrain.height[columnIndex(34, 24)] = 1;
+    const coast = computeLane(terrain, kinds);
+    expect(coast.points).not.toEqual(dock.points);
+    const otherSeed = computeLane({ ...terrain, seed: 13 }, kinds);
+    expect(otherSeed.points).toEqual([...coast.points].reverse());
+    expect(computeLane(terrain, kinds).points).toEqual(coast.points);
+    const before = BOATS.laneClear;
+    try {
+      setStyle('boats', 'laneClear', before + 0.5);
+      expect(computeLane(terrain, kinds).points).not.toEqual(coast.points);
+    } finally {
+      setStyle('boats', 'laneClear', before);
+    }
+    terrain.height[columnIndex(34, 24)] = 0;
+    kinds.clear();
+    expect(computeLane(terrain, kinds).points).toEqual(original.points);
+  });
+
   test('on generated islands it keeps 3 columns from land all the way round, inside the map', () => {
     let lanes = 0;
     for (const seed of [1, 2, 3, 5, 8, 13, 21, 34]) {

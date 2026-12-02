@@ -206,6 +206,8 @@ export interface GeneratorRegistry {
   forKind(kind: StructureKind): Generator;
   /** Shorthand: forKind(s.kind).build(s, plan, parts). */
   build(s: Structure, plan: ShapePlan, parts: PartRegistry): GenOutput;
+  /** Generate without changing the visible damage cache. An unavailable mesh is built on commit. */
+  prepare?(s: Structure, plan: ShapePlan, parts: PartRegistry): GenOutput | null;
   layers(): readonly Layer[];
 }
 

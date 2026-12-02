@@ -40,7 +40,8 @@ export function start(wx:any, screen:any, env:any) {
     changed:()=>{needsSync=true},
     notice:hud.toast,
     opened:seed=>{hud.touchCancel();render.reset(seed);needsSync=true},
-    show:render.show
+    show:render.show,
+    prepareDrawing:render.view.prepareTown
   })
   started=true
   const {game,tool,settings}=model
@@ -200,8 +201,8 @@ export function start(wx:any, screen:any, env:any) {
       // interval from the first visible, editable town before automatic construction starts.
       model.tick(now,!isTapTap || !first)
       const ready=model.poll(now)
-      if(ready)render.dress(ready)
-      render.frame(Math.min(.10,gapMs/1000),gapMs,model.busy)
+      if(ready)render.dress(ready,ready.sliced)
+      render.frame(Math.min(.10,gapMs/1000),gapMs,Math.max(0,performance.now()-now))
       if(needsSync)refresh()
       const current=stats.update(render.view.stage,now)
       if(current)hud.setState({population:current.population??0,mood:current.mood,townEvent:current.silly ? t(current.silly.label)+' '+current.silly.n : ''})

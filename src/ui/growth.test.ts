@@ -14,6 +14,40 @@ function setup(seed = 3) {
 }
 
 describe('growth playback', () => {
+  test('staged runs reveal the same complete town in order and discard unlanded edits on stop', () => {
+    const { game, world, edits } = setup();
+    const slice = edits.slice(0, 80);
+    let time = 0, built = 0;
+    const growth = createGrowth(game, { stageRuns: true, budgetMs: 2, clock: () => time,
+      *prepareDrawing() {
+        for (let chunk = 0; chunk < 3; chunk++) { time += 2; built++; yield; }
+      },
+    });
+    growth.start(slice);
+    growth.tick(0);
+    growth.tick(80);
+    const afterClear = game.world;
+    growth.tick(96);
+    expect(game.world).toBe(afterClear);
+    expect(built).toBe(1);
+    growth.stop();
+    growth.tick(112);
+    expect(game.world).toBe(afterClear);
+    expect(game.undo()).toBe(true);
+    expect(game.world).toBe(world);
+    growth.start(slice);
+    growth.skip();
+    expect(growth.active).toBe(true);
+    for (let frame = 0; growth.active && frame < 500; frame++) growth.tick(frame * 16);
+    expect(growth.active).toBe(false);
+    const reference = setup();
+    reference.game.editAll(clearingEdits(reference.world));
+    reference.game.editAll(slice);
+    expect(game.world).toEqual(reference.game.world);
+    expect(game.undo()).toBe(true);
+    expect(game.world).toBe(world);
+  });
+
   test('plays about 25 edits a second, a few at most per frame, as one undo step', () => {
     const { game, world, edits } = setup();
     let done = 0;

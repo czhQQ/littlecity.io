@@ -1,5 +1,5 @@
 import { createAutosave, type Autosave } from '@/app/autosave';
-import { createGame, type GameEvents } from '@/app/game';
+import { createGame, type Game, type GameEvents } from '@/app/game';
 import { columnIndex, keyX, keyZ } from '@/core/grid';
 import type { Vec3 } from '@/core/mat4';
 import type { Terrain, World } from '@/core/world';
@@ -12,6 +12,7 @@ import zh from '@/i18n/locales/zh.json';
 import type { TimeHold } from '@/life/api';
 import type { SeasonHold, WeatherHold } from '@/life/season';
 import type { DressingPlan } from '@/resolve/plan';
+import type { TownView } from '@/render/api';
 import { findIsland, ISLAND_KINDS, type IslandKind } from '@/terrain/kinds';
 import { generateTerrain, initialWorld, NEW_ISLAND_GEN, terrainOf } from '@/terrain/terrain';
 import { CHARACTERS, type Character } from '@/townmaker/character';
@@ -25,7 +26,7 @@ import { isLandTool, isMischiefTool, trayItem, type ItemId } from '@/ui/pieces';
 import { createCollector, type Collector } from '@/ui/unlock';
 import { encodeTown, readTownFile } from '@/world/save';
 import { createTownShelf, type StorageApi } from './model-storage';
-import { savePrefix } from './target';
+import { isTapTap, savePrefix } from './target';
 
 const PREFS = savePrefix + 'settings.v1';
 const grownNames: Record<Character, string> = {
@@ -54,6 +55,7 @@ function validSetting<K extends keyof Settings>(key: K, value: unknown): value i
 }
 
 export interface ModelEvents extends Partial<GameEvents> {
+  prepareDrawing?: TownView['prepareTown'];
   notice?(message: string): void;
   /** Reset the old stage (including autonomous edits) before the new shape appears. */
   opened?(seed: number): void;
@@ -107,8 +109,18 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
   let dressing: DressingPlan | null = null;
   let oldGuide: ReturnType<typeof guideRows> | null = null;
   let lastDressed = -Infinity;
+  let lastGrowthEdit = -Infinity;
+  let growthDressing = false;
+  let handDressing: 'firstFrame' | 'resolving' | undefined;
+  let resolvedHandTown: ReturnType<Game['poll']> = null;
+  function handChanged(changed: boolean): boolean {
+    if (isTapTap && changed) handDressing = 'firstFrame';
+    return changed;
+  }
   const game = createGame(start, {
     show(shape, landed, more) {
+      growthDressing = false;
+      if (resolvedHandTown?.shape !== shape) { handDressing = undefined; resolvedHandTown = null; }
       oldGuide = null;
       dressing = null;
       collector?.changed(shape);
@@ -152,7 +164,7 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
   let searching = false;
   let levelHeight: number | undefined;
   let stroke = false;
-  const growth = createGrowth(game, { onDone: () => { grownWorld = game.world; changed(); } });
+  const growth = createGrowth(game, { stageRuns: isTapTap, prepareDrawing: events.prepareDrawing, onDone: () => { grownWorld = game.world; changed(); } });
   const endStroke = () => {
     if (stroke) game.end();
     stroke = false;
@@ -235,10 +247,10 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
       if (!erase && (run === 'up' || run === 'ground') && tool.length > 1) {
         const plan = planRun(active, pick, ctx, tool.length);
         if (plan.refusal) notice(say(plan.refusal));
-        return hand.hand(() => game.editRun(plan.edits)) > 0;
+        return handChanged(hand.hand(() => game.editRun(plan.edits)) > 0);
       }
       const plan = erase ? planErase(pick, ctx) : planUse(active, pick, ctx);
-      return hand.hand(() => {
+      return handChanged(hand.hand(() => {
         if (plan.steps && plan.steps.length > 1) return game.editRun(plan.steps) > 0;
         let reason = plan.refusal ?? '';
         for (const edit of plan.tries) {
@@ -248,10 +260,10 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
         }
         if (reason && !(stroke && active.item === 'level')) notice(say(reason));
         return false;
-      });
+      }));
     },
-    undo() { if (searching) return false; endStroke(); growth.stop(); return game.undo(); },
-    redo() { if (searching || growth.active) return false; endStroke(); return game.redo(); },
+    undo() { if (searching) return false; endStroke(); growth.stop(); return handChanged(game.undo()); },
+    redo() { if (searching || growth.active) return false; endStroke(); return handChanged(game.redo()); },
     tick(now: number, townPresented = true) {
       if (welcome && townPresented) {
         firstFrame ??= now;
@@ -263,19 +275,41 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
           }
         }
       }
+      const before = game.world;
       growth.tick(now);
+      if (before !== game.world) { lastGrowthEdit = now; growthDressing = true; }
     },
     skipGrowth() { growth.skip(); },
     poll(now = performance.now()) {
+      // The previous dressing stays on screen while the new town is resolved.
+      // Give the edit its own frame, then work through the same ordered rules.
+      if (handDressing === 'firstFrame') {
+        handDressing = 'resolving';
+        return null;
+      }
+      const sliced = isTapTap && (growth.active || growthDressing || handDressing === 'resolving');
+      if (sliced && (lastGrowthEdit === now || performance.now() - now >= 6)) return null;
       if (!dressDue(now, lastDressed, growth.active)) return null;
-      const ready = game.poll();
+      const deadline = sliced ? performance.now() + 5 : 0;
+      const previouslyResolved = resolvedHandTown;
+      const ready = previouslyResolved ?? game.poll(sliced ? () => performance.now() >= deadline : undefined);
       if (ready) {
+        // Publishing updates the live layout and residents together. Give it a fresh
+        // frame if the last rules already spent a substantial part of this one.
+        if (handDressing && !previouslyResolved && performance.now() - now >= 3) {
+          resolvedHandTown = ready;
+          return null;
+        }
+        resolvedHandTown = null;
+        handDressing = undefined;
+        growthDressing = false;
         lastDressed = now;
         dressing = ready.dressing;
         oldGuide = null;
         hand.dressed(ready.shape, ready.dressing);
+        return { ...ready, sliced };
       }
-      return ready;
+      return null;
     },
     guide() { return oldGuide ??= guideRows(); },
     flush,

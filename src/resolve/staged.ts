@@ -13,17 +13,19 @@
 
 import type { Terrain, World } from '@/core/world';
 import type { ResolveOptions } from './engine/api';
-import { resolveDressing, resolveShape } from './index';
+import { resolveDressingSteps, resolveShape } from './index';
 import type { DressingPlan, ShapePlan, Structure, StructureId } from './plan';
 
 export interface StagedResolver {
   /** Resolves the shape for this world now and queues its dressing. */
-  update(world: World): ShapePlan;
+  update(world: World, prepared?: ShapePlan | null): ShapePlan;
+  /** Resolve a private growth run. Its caller owns the result until it lands or is discarded. */
+  prepare(world: World): ShapePlan;
   /**
    * Returns the dressing for the NEWEST world once, when it is ready;
    * otherwise null. Dressing for an older world is dropped, never returned.
    */
-  poll(): { shape: ShapePlan; dressing: DressingPlan } | null;
+  poll(shouldYield?: () => boolean): { shape: ShapePlan; dressing: DressingPlan } | null;
   /** A what-if shape for the ghost preview. Does not disturb update/poll. */
   preview(world: World): ShapePlan;
   /** The latest shape passed back from update(), or null before the first. */
@@ -35,13 +37,16 @@ export function createStagedResolver(terrain: Terrain, opts: ResolveOptions = {}
   let shape: ShapePlan | null = null;
   let version = 0;
   let dressed = 0;
+  let pending: Generator<void, DressingPlan> | null = null;
   // The last ghost preview: placing the piece that was hovered is the same world again.
   let previewed: ShapePlan | null = null;
   return {
-    update(world) {
+    prepare: (world) => resolveShape(world, terrain, opts),
+    update(world, prepared) {
       if (shape && shape.world === world) return shape;
       let next: ShapePlan;
-      if (previewed && previewed !== shape && sameWorld(previewed.world, world)) {
+      if (prepared?.world === world) next = prepared;
+      else if (previewed && previewed !== shape && sameWorld(previewed.world, world)) {
         next = previewed;
         (next as { world: World }).world = world;
       } else next = resolveShape(world, terrain, opts);
@@ -49,16 +54,24 @@ export function createStagedResolver(terrain: Terrain, opts: ResolveOptions = {}
       if (shape) keepUnchanged(shape, next);
       shape = next;
       version++;
+      pending = null;
       return shape;
     },
-    poll() {
+    poll(shouldYield) {
       if (!shape || dressed === version) return null;
       const target = shape;
       const v = version;
-      const dressing = resolveDressing(target, opts);
-      if (v !== version) return null; // superseded while dressing (never, while dressing is synchronous)
-      dressed = v;
-      return { shape: target, dressing };
+      const steps = pending ??= resolveDressingSteps(target, opts);
+      do {
+        const step = steps.next();
+        if (version !== v) return null;
+        if (step.done) {
+          pending = null;
+          dressed = v;
+          return { shape: target, dressing: step.value };
+        }
+      } while (!shouldYield?.());
+      return null;
     },
     preview(world) {
       return (previewed = resolveShape(world, terrain, opts));

@@ -14,6 +14,7 @@ import { keyY } from '@/core/grid';
 import type { Edit, Terrain, World } from '@/core/world';
 import { initialWorld, terrainGenOf } from '@/terrain/terrain';
 import type { Game } from '@/app/game';
+import type { ShapePlan } from '@/resolve/plan';
 
 export interface Growth {
   /** A growth is playing. */
@@ -31,6 +32,10 @@ export interface Growth {
 }
 
 export interface GrowthOptions {
+  /** Resolve a run together, then draw its landing on the next frame. */
+  stageRuns?: boolean;
+  /** Generate the same meshes offscreen before their landing, one part at a time. */
+  prepareDrawing?(shape: ShapePlan): Generator<void>;
   /** Edits a second. Default 25. */
   rate?: number;
   /** At most this many edits in one frame, so a slow frame never stalls the view. Default 3. */
@@ -98,10 +103,17 @@ export function createGrowth(game: Game, opts: GrowthOptions = {}): Growth {
   let rested = -Infinity;
   /** Skipping, spread over frames: how many edits to the next one (0: not skipping). */
   let hurry = 0;
+  let prepared: { commit(): number; count: number; work: number; meshes?: Generator<void> } | null = null;
+  const paceHurry = (took: number): void => {
+    const target = opts.stageRuns ? 32 : HURRY;
+    if (took > target * 1.4) hurry = Math.max(4, hurry >> 1);
+    else if (took < target * 0.6) hurry = opts.stageRuns ? Math.min(RUN, hurry * 2) : hurry * 2;
+  };
 
   const finish = (): void => {
     if (!active) return;
     active = false;
+    prepared = null;
     hurry = 0;
     queue = [];
     next = 0;
@@ -111,7 +123,14 @@ export function createGrowth(game: Game, opts: GrowthOptions = {}): Growth {
   /** Puts down the next n edits as one run; returns how long that took. */
   const run = (n: number): number => {
     const t = clock();
-    game.editRun(queue.slice(next, next + n));
+    const edits = queue.slice(next, next + n);
+    if (opts.stageRuns) {
+      const { commit, shape } = game.prepareRun(edits);
+      const work = clock() - t;
+      prepared = { commit, count: edits.length, work, meshes: shape ? opts.prepareDrawing?.(shape) : undefined };
+      return work;
+    }
+    game.editRun(edits);
     next += n;
     const took = clock() - t;
     cost = took > cost ? took : cost + (took - cost) * 0.3;
@@ -143,10 +162,26 @@ export function createGrowth(game: Game, opts: GrowthOptions = {}): Growth {
       if (last === null) last = now;
       due += (Math.max(0, now - last) / 1000) * rate;
       last = now;
-      if (hurry > 0) {
+      if (prepared) {
+        const t = clock();
+        if (prepared.meshes) {
+          do {
+            if (prepared.meshes.next().done) prepared.meshes = undefined;
+            if (clock() - t >= budgetMs) {
+              prepared.work += clock() - t;
+              return;
+            }
+          } while (prepared.meshes);
+        }
+        prepared.commit();
+        const took = prepared.work + clock() - t;
+        cost = took > cost ? took : cost + (took - cost) * 0.3;
+        next += prepared.count;
+        prepared = null;
+        if (hurry) paceHurry(took);
+      } else if (hurry > 0) {
         const took = run(hurry);
-        if (took > HURRY * 1.4) hurry = Math.max(4, hurry >> 1);
-        else if (took < HURRY * 0.6) hurry *= 2;
+        if (!opts.stageRuns) paceHurry(took);
       } else if (cost > SLOW) {
         // (A device that stalls for seconds does not owe all of them at once.)
         due = Math.min(due, RUN);
@@ -154,6 +189,12 @@ export function createGrowth(game: Game, opts: GrowthOptions = {}): Growth {
         const n = Math.floor(due);
         due -= n;
         rested = now + run(n);
+      } else if (opts.stageRuns) {
+        const n = Math.min(Math.floor(due), perFrame);
+        if (n > 0) {
+          due -= Math.floor(due);
+          run(n);
+        }
       } else {
         let n = Math.min(Math.floor(due), perFrame);
         due -= Math.floor(due);
@@ -173,8 +214,8 @@ export function createGrowth(game: Game, opts: GrowthOptions = {}): Growth {
     },
     skip(now = false) {
       if (!active || (hurry > 0 && !now)) return;
-      if (cost > SLOW && !now) {
-        hurry = RUN;
+      if ((cost > SLOW || (opts.stageRuns && queue.length - next > perFrame)) && !now) {
+        hurry = opts.stageRuns ? 4 : RUN;
         opts.onHurry?.();
         return;
       }

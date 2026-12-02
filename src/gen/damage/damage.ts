@@ -901,6 +901,8 @@ export function withDamage(reg: GeneratorRegistry): GeneratorRegistry & { intact
   };
   return {
     ...reg,
+    prepare: (s, plan, parts) => cache.has(s.id) || s.cells.some(c => plan.world.blocks.get(c)?.ruin)
+      ? null : reg.build(s, plan, parts),
     build: (s, plan, parts) => {
       if (!s.cells.some((c) => plan.world.blocks.get(c)?.ruin)) {
         drop(s.id);

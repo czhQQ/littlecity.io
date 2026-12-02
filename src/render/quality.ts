@@ -172,10 +172,12 @@ export interface Governor {
   frame(gapMs: number, moving: boolean, busy?: boolean, work?: number): number | null;
 }
 
-export function createGovernor(levels: number, start = 0, rough: (level: number) => boolean = () => false, slowMedian: number = GOVERNOR.slowMedian): Governor {
+export function createGovernor(levels: number, start = 0, rough: (level: number) => boolean = () => false, slowMedian: number = GOVERNOR.slowMedian,
+  timing: { window: number; settle: number; waitForMotion: number; slowShare?: number } = GOVERNOR): Governor {
+  const slowShare = timing.slowShare ?? GOVERNOR.slowShare;
   let level = Math.max(0, Math.min(levels - 1, start));
   let clock = 0;
-  let quietUntil = GOVERNOR.settle;
+  let quietUntil = timing.settle;
   let gaps: number[] = [];
   /** The frames the page was busy in, its own work taken off. */
   let busyGaps: number[] = [];
@@ -219,11 +221,11 @@ export function createGovernor(levels: number, start = 0, rough: (level: number)
     if (own && median <= own.median * GOVERNOR.ownPace) {
       // This device's own pace: no slower than it is anyway, and nothing to be had by going down.
       const long = s.filter((g) => g > own!.median * GOVERNOR.longRatio).length / s.length;
-      if (long <= Math.max(GOVERNOR.slowShare, own.long * 1.5)) return { verdict: 'fast', median, long };
+      if (long <= Math.max(slowShare, own.long * 1.5)) return { verdict: 'fast', median, long };
     }
     const longAt = Math.min(GOVERNOR.longFrame, median * GOVERNOR.longRatio);
     const long = s.filter((g) => g > longAt).length / s.length;
-    if (median > slowMedian || long >= GOVERNOR.slowShare) return { verdict: 'slow', median, long };
+    if (median > slowMedian || long >= slowShare) return { verdict: 'slow', median, long };
     return { verdict: median <= GOVERNOR.fastMedian && p90 <= GOVERNOR.fastP90 && long <= GOVERNOR.fastShare ? 'fast' : 'ok', median, long };
   };
   /** The level to step down to from a window whose median frame was this long (the level now: nowhere to go). */
@@ -244,15 +246,15 @@ export function createGovernor(levels: number, start = 0, rough: (level: number)
       return level;
     },
     frame(gapMs, moving, busy = false, work = 0) {
-      clock += Math.min(gapMs, GOVERNOR.window / 2);
+      clock += Math.min(gapMs, timing.window / 2);
       if (pending) {
-        if (moving || pending.now || clock - pending.since >= GOVERNOR.waitForMotion) {
+        if (moving || pending.now || clock - pending.since >= timing.waitForMotion) {
           const { to, up } = pending;
-          if (up) trial = { from: level, until: clock + GOVERNOR.settle + GOVERNOR.trial };
+          if (up) trial = { from: level, until: clock + timing.settle + GOVERNOR.trial };
           rose = up;
           pending = null;
           level = to;
-          quietUntil = clock + GOVERNOR.settle;
+          quietUntil = clock + timing.settle;
           gaps = [];
           busyGaps = [];
           windowStart = clock;
@@ -266,7 +268,7 @@ export function createGovernor(levels: number, start = 0, rough: (level: number)
       }
       if (busy) busyGaps.push(Math.max(0, gapMs - work));
       else gaps.push(gapMs);
-      if (clock - windowStart < GOVERNOR.window || gaps.length + busyGaps.length < GOVERNOR.fewest) return null;
+      if (clock - windowStart < timing.window || gaps.length + busyGaps.length < GOVERNOR.fewest) return null;
       const v = judge();
       const { verdict, median } = v;
       const verySlow = verdict === 'slow' && median > GOVERNOR.verySlow;
