@@ -92,9 +92,10 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
   } catch { /* The town and its settings are independent. */ }
 
   const shelf = createTownShelf(wx, notice);
-  const start = shelf.initial ? resume(shelf.initial) : islandStart(seed());
+  const initial = shelf.takeInitial();
+  const start = initial ? resume(initial) : islandStart(seed());
   let welcome = false;
-  try { welcome = !shelf.initial && storage.getItem('lc:welcomed') !== '1'; } catch { /* A saved town takes precedence. */ }
+  try { welcome = !initial && storage.getItem('lc:welcomed') !== '1'; } catch { /* A saved town takes precedence. */ }
   let firstFrame: number | null = null;
   const dismissWelcome = () => {
     if (!welcome) return;
@@ -136,7 +137,7 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
     storage, world: () => game.world, write: (w) => shelf.save(w, worthKeeping),
     onFail: () => notice('本机暂时无法保存进度。可以复制小镇代码备份。'),
   });
-  if (!shelf.initial) autosave.schedule();
+  if (!initial) autosave.schedule();
   collector = createCollector({
     storage, shape: game.shape, enabled: true,
     unlocked(entries) {
@@ -251,8 +252,8 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
     },
     undo() { if (searching) return false; endStroke(); growth.stop(); return game.undo(); },
     redo() { if (searching || growth.active) return false; endStroke(); return game.redo(); },
-    tick(now: number) {
-      if (welcome) {
+    tick(now: number, townPresented = true) {
+      if (welcome && townPresented) {
         firstFrame ??= now;
         if (now - firstFrame >= 900) {
           dismissWelcome();

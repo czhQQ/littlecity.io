@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { identity, translation } from '@/core/mat4';
-import { EDGE_FAR, MeshBuilder, PATTERN } from '@/gen/mesh';
+import { EDGE_FAR, mergeMeshes, MeshBuilder, PATTERN } from '@/gen/mesh';
 import { AIRBORNE, MIST } from '@/gen/airborne';
 import { EDGE_SCALE, hazy, VertexPool } from './pool';
 import { DEFAULT_PARAMS, SLOT_COLS, SlotTable } from './slots';
@@ -9,6 +9,19 @@ const box = (x: number, color = '#ff8040', ink = 'a') => new MeshBuilder({ ink }
 const VERTS = 36;
 
 describe('VertexPool', () => {
+  test('a complete terrain layer reserves less idle storage and supports a later edit', () => {
+    const layer = mergeMeshes(Array.from({ length: 256 }, (_, x) => box(x)));
+    const vertices = layer.position.length / 3;
+    const pool = new VertexPool();
+    pool.put('terrain', 1, layer, 0, 'layer');
+    expect(pool.capacity).toBeGreaterThan(vertices);
+    expect(pool.capacity).toBeLessThan(vertices * 1.1);
+    pool.put('house', 1, box(12), 8);
+    pool.put('terrain', 2, layer, 0, 'layer');
+    expect(pool.entries.get('house')?.slot).toBe(8);
+    const offset = pool.entries.get('terrain')!.offset;
+    expect(pool.position.subarray(offset * 3, (offset + vertices) * 3)).toEqual(layer.position);
+  });
   test('packs position, normal + sway, colour + pattern, ink id + edge, and the slot', () => {
     const pool = new VertexPool();
     const mesh = new MeshBuilder({ ink: 7 }).setColor([10, 20, 30]).setPattern(PATTERN.marble).setSway(0.5).setEdge(0.25).quad([0, 0, 1], [1, 0, 1], [1, 0, 0], [0, 0, 0]).build();

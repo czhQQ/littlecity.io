@@ -46,6 +46,8 @@ import { EDGE_FAR, mergeMeshes, MeshBuilder, parseColor, PATTERN, type MeshData 
 const ARC = 6;
 /** Sea vertices per cell side near the shore. */
 const SEA_GRID = 4;
+/** Flat open sea can share one face fan across a 4×4 patch inside a terrain chunk. */
+const SEA_PATCH = 4;
 /** `edge` on open water: far beyond the reach of the shore marks. */
 const SEA_FAR = 4;
 /** Terrain never rises above this level (design section 6: 6 on generator 1, 10 on a steep island of generator 2). */
@@ -616,8 +618,14 @@ function shoreDistance(g: Ground, px: number, pz: number): number {
   const wet = (CELL_H - SEA_Y) / (CELL_H - SEA_Y + UNDER_SEA); // how much of a bank's run is above water
   for (let cz = bz - 2; cz <= bz + 2; cz++) {
     for (let cx = bx - 2; cx <= bx + 2; cx++) {
-      if (g.h(cx, cz) < 1) continue;
+      const height = g.h(cx, cz);
+      if (height < 1) continue;
       const qx = px - (cx + 0.5), qz = pz - (cz + 0.5);
+      const material = height === 1 ? g.mat(cx, cz) : null;
+      const run = (material === MAT.sand ? TERRAIN.beachRun : material === MAT.grass ? TERRAIN.bankRun : TERRAIN.shoreRun) * wet;
+      // A rounded or chamfered bank is inside its square. The distance to either axis-aligned
+      // side bounds the distance from below, so a farther cell cannot change the foam here.
+      if (Math.max(Math.abs(qx), Math.abs(qz)) - 0.5 - run >= best) continue;
       const ex = qx >= 0 ? 1 : -1, ez = qz >= 0 ? 1 : -1;
       // This cell's corner on the point's side is rounded only if it is a convex corner of the island.
       const cvx = cx + (ex > 0 ? 1 : 0), cvz = cz + (ez > 0 ? 1 : 0);
@@ -632,9 +640,8 @@ function shoreDistance(g: Ground, px: number, pz: number): number {
         const box = Math.hypot(Math.max(bx0, 0), Math.max(bz0, 0)) + Math.min(Math.max(bx0, bz0), 0);
         d += (Math.max(box, (bx0 + bz0 + round) / Math.SQRT2) - d) * st;
       }
-      const low = g.h(cx, cz) === 1;
-      const run = (low && g.mat(cx, cz) === MAT.sand ? TERRAIN.beachRun : low && g.mat(cx, cz) === MAT.grass ? TERRAIN.bankRun : TERRAIN.shoreRun) * wet;
       if (d - run < best) best = d - run;
+      if (best <= 0) return 0;
     }
   }
   // In a river, the fillets that grow into the water at its inside corners are shore too.
@@ -917,13 +924,65 @@ function emitColumn(b: MeshBuilder, g: Ground, x: number, z: number, rivers: Riv
   emitSea(b, g, x, z, rivers);
 }
 
+/** In open water all vertex attributes are constant except planar position. Keep every original
+ * boundary vertex so the patch still fits a gridded neighbour in the builder and in flight. */
+function emitSeaPatch(b: MeshBuilder, x: number, z: number): void {
+  const center: Vec3 = [x + SEA_PATCH / 2, SEA_Y, z + SEA_PATCH / 2];
+  let previous: Vec3 = [x, SEA_Y, z];
+  const edge = (px: number, pz: number) => {
+    const next: Vec3 = [px, SEA_Y, pz];
+    b.tri(center, next, previous);
+    previous = next;
+  };
+  b.with({ color: PALETTE.sea, pattern: PATTERN.water, ink: 'sea', edge: SEA_FAR }, () => {
+    for (let i = 1; i <= SEA_PATCH * SEA_GRID; i++) edge(x + i / SEA_GRID, z);
+    for (let i = 1; i <= SEA_PATCH * SEA_GRID; i++) edge(x + SEA_PATCH, z + i / SEA_GRID);
+    for (let i = 1; i <= SEA_PATCH * SEA_GRID; i++) edge(x + SEA_PATCH - i / SEA_GRID, z + SEA_PATCH);
+    for (let i = 1; i <= SEA_PATCH * SEA_GRID; i++) edge(x, z + SEA_PATCH - i / SEA_GRID);
+  });
+}
+
+function openSeaPatches(chunk: Chunk, terrain: Terrain, rivers: RiverField | null): Set<number> {
+  const patches = new Set<number>();
+  for (let z = Math.ceil(chunk.z0 / SEA_PATCH) * SEA_PATCH; z + SEA_PATCH - 1 <= chunk.z1; z += SEA_PATCH) {
+    for (let x = Math.ceil(chunk.x0 / SEA_PATCH) * SEA_PATCH; x + SEA_PATCH - 1 <= chunk.x1; x += SEA_PATCH) {
+      // Preserve the rounded outline, coastal foam distance and river colour/direction samples.
+      const r = TERRAIN.slabRadius;
+      if ((x < r || x + SEA_PATCH > SIZE_X - r) && (z < r || z + SEA_PATCH > SIZE_Z - r)) continue;
+      let clear = true;
+      for (let pz = z - 2; pz <= z + SEA_PATCH + 1 && clear; pz++) {
+        for (let px = x - 2; px <= x + SEA_PATCH + 1; px++) {
+          if (!inColumnBounds(px, pz)) continue;
+          const i = columnIndex(px, pz);
+          if (terrain.height[i] || (rivers && rivers.riv[i]! > 0)) { clear = false; break; }
+        }
+      }
+      if (clear) patches.add(columnIndex(x, z));
+    }
+  }
+  return patches;
+}
+
+function columnEmitter(chunk: Chunk, plan: ShapePlan, asking?: Asked, previousPatches?: Set<number>) {
+  const ground = groundOf(plan, asking);
+  const rivers = riverField(plan.terrain);
+  const patches = previousPatches ?? openSeaPatches(chunk, plan.terrain, rivers);
+  return {
+    ground, patches,
+    emit(b: MeshBuilder, x: number, z: number) {
+      const ox = x - x % SEA_PATCH, oz = z - z % SEA_PATCH;
+      if (!patches.has(columnIndex(ox, oz))) emitColumn(b, ground, x, z, rivers);
+      else if (x === ox && z === oz) emitSeaPatch(b, x, z);
+    },
+  };
+}
+
 /** The terrain mesh for one chunk, from nothing. Exported for tests. */
 export function buildTerrainChunk(chunk: Chunk, plan: ShapePlan): MeshBuilder {
-  const g = groundOf(plan);
-  const rivers = riverField(plan.terrain);
+  const columns = columnEmitter(chunk, plan);
   // One ink namespace for the whole island: a lawn that crosses a chunk border is still one surface.
   const b = new MeshBuilder({ ink: 'terrain' });
-  for (let z = chunk.z0; z <= chunk.z1; z++) for (let x = chunk.x0; x <= chunk.x1; x++) emitColumn(b, g, x, z, rivers);
+  for (let z = chunk.z0; z <= chunk.z1; z++) for (let x = chunk.x0; x <= chunk.x1; x++) columns.emit(b, x, z);
   emitSlab(b, chunk);
   return b;
 }
@@ -938,6 +997,7 @@ interface Kept {
   terrain: Terrain;
   style: number;
   mesh: MeshData;
+  patches: Set<number>;
   /** First vertex of each column, then of the slab, then the end. */
   starts: Uint32Array;
   /** What each column asked (Asked). */
@@ -964,8 +1024,7 @@ export function terrainChunkMesh(chunk: Chunk, plan: ShapePlan): MeshData {
   const last = keptChunks.get(id);
   const old = last && last.terrain === plan.terrain && last.style === style ? last : null;
   const asking: Asked = { list: null };
-  const g = groundOf(plan, asking);
-  const rivers = riverField(plan.terrain);
+  const columns = columnEmitter(chunk, plan, asking, old?.patches);
   const b = new MeshBuilder({ ink: 'terrain' });
   const cells = (chunk.x1 - chunk.x0 + 1) * (chunk.z1 - chunk.z0 + 1);
   const starts = new Uint32Array(cells + 2);
@@ -982,14 +1041,14 @@ export function terrainChunkMesh(chunk: Chunk, plan: ShapePlan): MeshData {
   for (let i = 0, z = chunk.z0; z <= chunk.z1; z++) {
     for (let x = chunk.x0; x <= chunk.x1; x++, i++) {
       starts[i] = at;
-      if (old && old.asked[i]!.every(g.holds)) {
+      if (old && old.asked[i]!.every(columns.ground.holds)) {
         add(true, old.starts[i]!, old.starts[i + 1]!);
         asked.push(old.asked[i]!);
         continue;
       }
       const from = b.vertexCount;
       const list = (asking.list = new Set<number>());
-      emitColumn(b, g, x, z, rivers);
+      columns.emit(b, x, z);
       asking.list = null;
       add(false, from, b.vertexCount);
       asked.push(list.size > 0 ? Int32Array.from(list) : NOTHING_ASKED);
@@ -1005,7 +1064,7 @@ export function terrainChunkMesh(chunk: Chunk, plan: ShapePlan): MeshData {
   starts[cells + 1] = at;
   const drawn = b.build();
   const mesh = old ? mergeMeshes(runs.map((r) => cut(r.copy ? old.mesh : drawn, r.from, r.to))) : drawn;
-  keptChunks.set(id, { terrain: plan.terrain, style, mesh, starts, asked });
+  keptChunks.set(id, { terrain: plan.terrain, style, mesh, starts, asked, patches: columns.patches });
   return mesh;
 }
 
@@ -1097,11 +1156,11 @@ function landHash(chunk: Chunk, t: Terrain): LandHash {
     }
   }
   // The river's flow is worked out over the whole island (riverField): a channel dug far away can turn
-  // the current here, so the flow in and around the chunk is part of its key (shaping the land).
+  // the current here. Include the two-column clearance used by open-sea patches as well.
   const rf = riverField(t);
   if (rf) {
-    for (let z = chunk.z0 - 1; z <= chunk.z1 + 1; z++) {
-      for (let x = chunk.x0 - 1; x <= chunk.x1 + 1; x++) {
+    for (let z = chunk.z0 - 2; z <= chunk.z1 + 2; z++) {
+      for (let x = chunk.x0 - 2; x <= chunk.x1 + 2; x++) {
         if (!inColumnBounds(x, z)) continue;
         const i = columnIndex(x, z);
         if (rf.riv[i] === 0) continue;

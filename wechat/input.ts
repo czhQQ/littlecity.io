@@ -89,10 +89,11 @@ export function bindTouch(wx:any, model:Model, render:ReturnType<typeof createWe
       }
       if(phase!=='move'){owners.delete(id);look.delete(id)}
     }
+    view.touchActive?.(owners.size > 0)
   }
   wx.onTouchStart((e:any)=>feed('down',e))
   wx.onTouchMove((e:any)=>feed('move',e))
   wx.onTouchEnd((e:any)=>feed('up',e))
   wx.onTouchCancel((e:any)=>feed('cancel',e))
-  return ()=>{hud.touchCancel();hudId=null;owners.clear();look.clear();gestures.reset();render.flyMove(0,0,0)}
+  return ()=>{hud.touchCancel();hudId=null;owners.clear();look.clear();gestures.reset();render.flyMove(0,0,0);view.touchActive?.(false)}
 }

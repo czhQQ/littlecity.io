@@ -1,4 +1,5 @@
 // The first canvas created in the Tap VM is its only screen canvas.
+const entryTime = Date.now()
 const runtime = require('./runtime.js')
 
 function fail(error) {
@@ -16,8 +17,15 @@ function fail(error) {
 try {
   const screen = tap.createCanvas()
   const env = runtime.create(tap, screen, GameGlobal, 'TapTap')
+  // Cloud device logs can compare this interval with the host's cold-launch clock.
+  env.onFirstTownFrame = () => {
+    if (typeof console !== 'undefined' && typeof console.info === 'function') {
+      console.info('[LittleCity] first town frame in ' + (Date.now() - entryTime) + ' ms')
+    }
+  }
   GameGlobal.littleCityEnvironment = env
-  if (!screen.getContext('webgl2', {alpha:false, antialias:false, stencil:false, preserveDrawingBuffer:true})) {
+  // Postcards redraw the town and synchronously capture it in the same turn.
+  if (!screen.getContext('webgl2', {alpha:false, antialias:false, stencil:false, powerPreference:'high-performance'})) {
     throw new Error('WebGL 2 unavailable')
   }
   if (tap.showLoading) tap.showLoading({title:'正在绘制小镇', mask:true})

@@ -538,6 +538,21 @@ export class MeshBuilder {
     const n = o?.normals ? undefined : (flat ?? faceNormal(v[0], v[1], v[2]));
     if (n && n[0] === 0 && n[1] === 0 && n[2] === 0) return; // degenerate
     const s = this.state;
+    // Flat terrain and water are already in world space. Append a whole face at a time instead
+    // of dispatching three transforms and growing each attribute one vertex at a time.
+    if (this.isIdentity && n && !o?.colors && typeof s.sway === 'number') {
+      const [a, b, c] = v, [nx, ny, nz] = n;
+      this.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      this.nor.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      this.col.push(s.r, s.g, s.b, s.r, s.g, s.b, s.r, s.g, s.b);
+      this.pat.push(s.pattern, s.pattern, s.pattern);
+      this.ink.push(s.ink, s.ink, s.ink);
+      if (o?.edge) this.edg.push(o.edge[0]!, o.edge[1]!, o.edge[2]!);
+      else this.edg.push(s.edge, s.edge, s.edge);
+      const sway = Math.min(1, Math.max(0, s.sway));
+      this.swy.push(sway, sway, sway);
+      return;
+    }
     const order = this.flip ? [2, 1, 0] : [0, 1, 2];
     for (const i of order) {
       const p = v[i]!;

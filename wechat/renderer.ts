@@ -2,13 +2,15 @@ import type * as THREE from 'three';
 import type { Edit } from '@/core/world';
 import { CELL_H, SEA_Y, SIZE_X, keyX, keyY, keyZ } from '@/core/grid';
 import { createTownView, type TownView } from '@/render';
-import { clampPose, frameOf, panPose, project } from '@/render/camera';
+import { clampPose, frameOf, panPose, project, samePose } from '@/render/camera';
+import { createGovernor } from '@/render/quality';
 import { createLife, type Life } from '@/life/runtime';
 import { createSignals } from '@/life/signals';
 import type { ShapePlan, DressingPlan } from '@/resolve/plan';
 import { createOverlay } from './render-overlay';
 import { createFlightControls } from './render-flight';
 import { createTownMischief } from './render-mischief';
+import { isTapTap } from './target';
 
 /** The real GL context stays with the screen canvas. The town expects CSS-pixel layout bounds. */
 function layoutCanvas(native: HTMLCanvasElement, size: { width: number; height: number }): HTMLCanvasElement {
@@ -36,16 +38,25 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
   const viewportLimits = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | null;
   const maxWidth = Math.min(maxSide, viewportLimits?.[0] || maxSide);
   const maxHeight = Math.min(maxSide, viewportLimits?.[1] || maxSide);
-  // Two RGBA8 attachments and a depth texture per town view: 4M pixels cost
-  // about 48 MiB before the separate fly targets, HUD and screen buffers.
-  const maxPixels = 4 * 1024 * 1024;
+  const maxDisplayPixels = 4 * 1024 * 1024;
+  // The town has two RGBA8 attachments, depth, and a multi-sample ink shader.
+  // Budget the entire drawing separately from the device-density HUD.
+  const townBudgets = [720 * 1280, 540 * 960, 432 * 768];
+  let qualityLevel = 0;
+  // At 19 ms the game is nearing 50 fps. The governor waits for sustained
+  // pressure and trials a sharper level again after the frame cadence settles.
+  const governor = isTapTap ? createGovernor(townBudgets.length, 0, undefined, 19) : null;
+  const displayPixelRatio = (w: number, h: number) => Math.min(
+    Number.isFinite(dpr) && dpr > 0 ? dpr : 1,
+    Math.sqrt(maxDisplayPixels / (w * h)),
+    maxWidth / w,
+    maxHeight / h,
+  );
+  const townPixelRatio = (w: number, h: number) =>
+    Math.min(displayPixelRatio(w, h), Math.sqrt(townBudgets[qualityLevel]! / (w * h)));
   const view = createTownView(layoutCanvas(native, size), {
-    outputPixelRatio: (w, h) => Math.min(
-      Number.isFinite(dpr) && dpr > 0 ? dpr : 1,
-      Math.sqrt(maxPixels / (w * h)),
-      maxWidth / w,
-      maxHeight / h,
-    ),
+    outputPixelRatio: isTapTap ? townPixelRatio : displayPixelRatio,
+    displayPixelRatio: isTapTap ? displayPixelRatio : undefined,
   });
   const handles = globalThis as typeof globalThis & {
     __lcRenderer: THREE.WebGLRenderer;
@@ -57,6 +68,7 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
   context.view = view;
   const flight = createFlightControls(view);
   const opening = view.getCamera();
+  let lastCamera = opening;
   let shape: ShapePlan | null = null;
   let seed: number | null = null;
   let signals = createSignals(0);
@@ -146,11 +158,21 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
     flight.town(town.shape, town.dressing);
     dressedThisFrame = true;
   }
-  function frame(seconds: number) {
+  function frame(seconds: number, gapMs: number, building: boolean) {
     const dt = signals.advance(seconds);
     flight.frame(seconds);
     const eye = view.getEyeCamera();
     const camera = view.getCamera();
+    if (governor && gapMs > 0 && view.started?.() !== false) {
+      const moving = !!eye || !samePose(lastCamera, camera);
+      const next = governor.frame(gapMs, moving, building || dressedThisFrame || mischief.busy);
+      if (next !== null) {
+        const prior = townPixelRatio(width, height);
+        qualityLevel = next;
+        if (townPixelRatio(width, height) !== prior) view.resize(width, height);
+      }
+    }
+    lastCamera = camera;
     mischief.camera = eye ? { yaw: eye.yaw, pitch: -eye.pitch } : { yaw: camera.yaw, pitch: camera.pitch };
     mischief.holdEdits = dressedThisFrame;
     try {

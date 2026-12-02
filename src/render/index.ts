@@ -64,6 +64,8 @@ import { compositeFragment, paperFragment, screenVertex, skyFragment } from './s
 import { packOutputs, unpackFragment, usesDirect3D, type Properties } from './packed';
 import { GROUND_MAP, heightFragment, heightVertex, shadeFragment } from './shaders/ground';
 import { surfaceFragment, surfaceVertex } from './shaders/surface';
+import { openingComposite, openingSurface } from './shaders/opening';
+import { poolProbe, waitDraw } from './opening-probe';
 import { SLOT_AIR, SLOT_LIFTED, SLOT_WIDTH, SlotTable } from './slots';
 import { buildTerrainColumns } from '@/gen/terrain/terrain.gen';
 import { createGroundMotion } from './ground-motion';
@@ -156,7 +158,12 @@ function looksLikePhone(): boolean {
   return coarse && small;
 }
 
-export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}): TownView {
+interface PresentationOptions extends ViewOptions {
+  /** Keep the host screen at native density while drawing the town at outputPixelRatio. */
+  displayPixelRatio?: (width: number, height: number) => number;
+}
+
+export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOptions = {}): TownView {
   const miniTool = import.meta.env.VITE_XHS === '1';
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -190,18 +197,26 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   let pixelRatio = levels[0]!.pixelRatio;
   let superSample = levels[0]!.superSample;
   let halfInk = levels[0]!.halfInk;
+  let pageWidth = 1, pageHeight = 1;
   function sizeCanvas(): void {
-    renderer.setDrawingBufferSize(width, height, pixelRatio);
+    const displayRatio = opts.displayPixelRatio?.(width, height) ?? pixelRatio;
+    renderer.setDrawingBufferSize(width, height, displayRatio);
+    pageWidth = Math.max(1, Math.floor(width * pixelRatio));
+    pageHeight = Math.max(1, Math.floor(height * pixelRatio));
     // Three rounds setViewport but floors it when rebinding the screen. Both
     // conversions select the actual pixel count, even at a fractional DPR.
-    renderer.setViewport(0, 0, (canvas.width + 0.25) / pixelRatio, (canvas.height + 0.25) / pixelRatio);
+    renderer.setViewport(0, 0, (canvas.width + 0.25) / displayRatio, (canvas.height + 0.25) / displayRatio);
   }
   sizeCanvas();
   renderer.autoClear = false;
   renderer.setClearColor(0x000000, 0);
   renderer.info.autoReset = false;
   // A debug handle for measuring what the renderer holds (tools, browser tests): geometries, textures, programs.
-  (globalThis as { __lcRenderer?: THREE.WebGLRenderer }).__lcRenderer = renderer;
+  const debugHandles = globalThis as {
+    __lcRenderer?: THREE.WebGLRenderer;
+    __lcMovers?: { count: number; garbage: number };
+  };
+  debugHandles.__lcRenderer = renderer;
 
   // ── render targets ───────────────────────────────────────────────────────
   // Where the browser draws through Direct3D the town goes into one packed target, split afterwards into
@@ -256,7 +271,11 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     t.out.dispose();
     if (t.draw !== t.out) t.draw.dispose();
   };
-  const town = townTarget(4, 4, THREE.UnsignedIntType);
+  const revz = renderer.extensions.has('EXT_clip_control');
+  // Native orbit and flight never render concurrently. Allocate their common
+  // target with the depth precision needed by flight, then clear it each pass.
+  const sharedTownTarget = opts.displayPixelRatio !== undefined;
+  const town = townTarget(4, 4, sharedTownTarget && revz ? THREE.FloatType : THREE.UnsignedIntType);
   const sceneRT = town.out;
   const colorTex = sceneRT.textures[0]!;
   const idTex = sceneRT.textures[1]!;
@@ -583,7 +602,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   });
   /** Made the first time a ghost is shown (hover is a desktop thing; phones never pay for it). */
   const ghostTarget = (): THREE.WebGLRenderTarget => {
-    const w = Math.max(1, canvas.width), h = Math.max(1, canvas.height);
+    const w = pageWidth, h = pageHeight;
     if (!ghostRT) {
       ghostRT = new THREE.WebGLRenderTarget(w, h, { count: 2, type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: true, stencilBuffer: false, colorSpace: THREE.NoColorSpace });
       ghostRT.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
@@ -628,11 +647,11 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   // near plane, 0 at the far one) through EXT_clip_control: depth is then as fine, relatively, at arm's
   // length as across the island, and the early depth test still works (writing depth from the fragment
   // shader, the fallback where the extension is missing, made a flying frame cost twice a builder's).
-  const revz = renderer.extensions.has('EXT_clip_control');
   /** The fly mode's coplanar tie-break: float steps nearer per level of the ink id, relative. */
   const EYE_Z_STEP = revz ? 3 * 2 ** -23 : Z_STEP;
   let eye: TownTarget | null = null;
-  const eyeTarget = (): TownTarget => (eye ??= townTarget(sceneRT.width, sceneRT.height, revz ? THREE.FloatType : THREE.UnsignedIntType));
+  const eyeTarget = (): TownTarget => sharedTownTarget ? town
+    : (eye ??= townTarget(sceneRT.width, sceneRT.height, revz ? THREE.FloatType : THREE.UnsignedIntType));
   const perspMaterials = (): Persp => {
     if (persp) return persp;
     const twin = (m: THREE.RawShaderMaterial, uniforms?: Record<string, THREE.IUniform>, more: Record<string, number> = {}): THREE.RawShaderMaterial => {
@@ -665,6 +684,28 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   const perspCamera = new THREE.PerspectiveCamera(60, 1, 0.01, 100);
   perspCamera.matrixAutoUpdate = false;
 
+  const fastTap = import.meta.env.VITE_TAPTAP === '1' && opts.outputPixelRatio !== undefined;
+  type CameraMode = 'orbit' | 'fly';
+  function openingMaterials(mode: CameraMode) {
+    const movingSurface = (movers: boolean, cap = false) => new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: surfaceVertex, fragmentShader: townPass(openingSurface),
+      defines: mode === 'fly' ? { PERSP: 1, ...(revz ? { REVZ: 1 } : {}) } : {},
+      uniforms: { ...surfaceUniforms, uOpeningMovers: { value: movers ? 1 : 0 }, uOpeningCap: { value: cap ? 1 : 0 } },
+      side: cap ? THREE.BackSide : THREE.FrontSide,
+    });
+    return { surface: movingSurface(false), movers: movingSurface(true), cap: movingSurface(true, true) };
+  }
+  const opening = fastTap ? {
+    orbit: openingMaterials('orbit'), fly: openingMaterials('fly'),
+    post: new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: screenVertex,
+      fragmentShader: openingComposite, uniforms: compositeUniforms, depthTest: false, depthWrite: false }),
+  } : null;
+  const detail: Record<CameraMode, 'opening' | 'linking' | 'ready'> = { orbit: 'opening', fly: 'opening' };
+  const parallelDetail = opening !== null && renderer.extensions.has('KHR_parallel_shader_compile');
+  let detailSince = -Infinity;
+  let disposed = false;
+  const simple = () => opening && detail[wearing] !== 'ready' ? opening[wearing] : null;
+
   // ── scenes ───────────────────────────────────────────────────────────────
   const screenGeometry = new THREE.BufferGeometry();
   screenGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
@@ -681,6 +722,18 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   const postScene = new THREE.Scene();
   const postMesh = screenMesh(compositeMaterial);
   postScene.add(postMesh);
+  // A single filtered read scales the finished town. Geometry, paper, outlines,
+  // weather and flight use the same resolution and depth coordinates.
+  const presentation = opts.displayPixelRatio ? new THREE.WebGLRenderTarget(1, 1, {
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: true,
+  }) : null;
+  const copyPage = presentation ? new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3, vertexShader: screenVertex,
+    fragmentShader: 'precision highp float; uniform sampler2D page; in vec2 vUv; out vec4 color; void main() { color = texture(page, vUv); }',
+    uniforms: { page: { value: presentation.texture } }, depthTest: false, depthWrite: false,
+  }) : null;
+  const presentationScene = copyPage ? new THREE.Scene().add(screenMesh(copyPage)) : null;
+  let pageTarget: THREE.WebGLRenderTarget | null = null;
   const inkMesh = screenMesh(inkMaterial);
   const inkScene = new THREE.Scene().add(inkMesh);
   const shadeScene = new THREE.Scene().add(screenMesh(shadeMaterial));
@@ -740,7 +793,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   const ghostPostScene = new THREE.Scene().add(screenMesh(ghostComposite));
   const allPools = [...chunkPools.values(), dynamic, ...moverPools];
   // The debug handle on the moving things' pool (tools): vertices drawn, and how many of them are retired.
-  (globalThis as { __lcMovers?: { count: number; garbage: number } }).__lcMovers = movers.pool;
+  debugHandles.__lcMovers = movers.pool;
   const chunkKeyOf = (x: number, z: number): string => `${Math.floor(x / CHUNK)}:${Math.floor(z / CHUNK)}`;
   // Shaping the land: raised and dug columns bounce and sink for a moment (ground-motion.ts).
   const groundMotion = createGroundMotion(dynamic.pool, slots, (cols, plan) => buildTerrainColumns(cols, plan).build());
@@ -828,13 +881,15 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
    */
   const dress = (): void => {
     const m = wearing === 'fly' ? perspMaterials() : null;
+    const early = simple();
     for (const p of allPools) {
-      p.mesh.material = p === movers || p === haze ? (m?.movers ?? moverMaterial) : bareOn ? (m?.bare ?? bareMaterial) : (m?.surface ?? surfaceMaterial);
+      p.mesh.material = p === movers || p === haze ? (early?.movers ?? m?.movers ?? moverMaterial)
+        : (early?.surface ?? (bareOn ? m?.bare ?? bareMaterial : m?.surface ?? surfaceMaterial));
       p.overlay.material = m?.overlay ?? overlayMaterial;
     }
-    for (const c of moverCaps) c.material = m?.cap ?? capMaterial;
+    for (const c of moverCaps) c.material = early?.cap ?? m?.cap ?? capMaterial;
     paperMesh.material = m?.sky ?? paperMaterial;
-    postMesh.material = m?.composite ?? compositeMaterial;
+    postMesh.material = early ? opening!.post : m?.composite ?? compositeMaterial;
     inkMesh.material = m?.ink ?? inkMaterial;
     precip.perspective(m ? { PERSP: 1, ...(revz ? { REVZ: 1 } : {}) } : null);
   };
@@ -850,8 +905,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
   };
 
   const resizeTargets = (): void => {
-    const w = Math.max(1, canvas.width);
-    const h = Math.max(1, canvas.height);
+    const w = pageWidth;
+    const h = pageHeight;
+    pageTarget = w < canvas.width || h < canvas.height ? presentation : null;
+    if (pageTarget) pageTarget.setSize(w, h);
     // (1.5 times is not a whole number of pixels on every size.)
     const sw = Math.max(1, Math.round(w * superSample)), sh = Math.max(1, Math.round(h * superSample));
     for (const t of eye ? [town, eye] : [town]) {
@@ -1000,7 +1057,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
         spent.layers += performance.now() - t;
         if (!out) continue;
         spent.vertices += out.mesh.position.length / 3;
-        chunkPools.get(k)!.pool.put(id, hash, out.mesh, 0);
+        chunkPools.get(k)!.pool.put(id, hash, out.mesh, 0, 'layer');
         setAnchors(old?.anchors, out.anchors);
         layers.set(id, { hash, anchors: out.anchors });
       }
@@ -1301,11 +1358,18 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     renderer.compile(all, camera);
     if (starting) for (const m of materials) starting.add(m);
   };
-  const startupMaterials = [surfaceMaterial, moverMaterial, shadeMaterial, heightMaterial, paperMaterial];
+  if (opening) dress();
+  const startupMaterials = [opening?.orbit.surface ?? surfaceMaterial, opening?.orbit.movers ?? moverMaterial, shadeMaterial, heightMaterial, paperMaterial];
   if (!miniTool) startupMaterials.push(overlayMaterial);
   if (unpackMaterial) startupMaterials.push(unpackMaterial);
+  // Tap's render size is fixed before the view is created. Submit its final pass before the CPU
+  // starts generating the island so the driver can link the shader while the meshes are built.
+  if (opening) {
+    startupMaterials.push(opening.post);
+    if (pageTarget && copyPage) startupMaterials.push(copyPage);
+  }
   compile(...startupMaterials);
-  queueMicrotask(() => compile(compositeMaterial, ...(halfInk ? [inkMaterial] : [])));
+  if (!opening) queueMicrotask(() => compile(compositeMaterial, ...(halfInk ? [inkMaterial] : [])));
   /** Packed only: whether the first frame's shaders are built, asked without waiting for them. */
   const shadersReady = (): boolean => {
     if (!starting) return true;
@@ -1334,6 +1398,72 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
 
   let drawCalls = 0;
   let triangles = 0;
+
+  // Only start the detailed links after this town has really been drawn. With parallel linking
+  // issue them together. Three defers reflecting uniforms and attributes to first use, so finish
+  // each program's reflection on its own turn before promoting the visible scene.
+  let detailQueue = Promise.resolve();
+  const nextTask = () => new Promise<void>((done) => setTimeout(done, 16));
+  let fingerDown = false, lastTouch = -Infinity;
+  const idleHand = async () => {
+    while (!disposed && (fingerDown || performance.now() - lastTouch < 650)) await nextTask();
+  };
+  function prepareDetail(mode: CameraMode): void {
+    // Some native WebGL drivers only expose blocking compilation. Keep their fully playable
+    // lightweight materials rather than stopping an in-progress touch for a multi-second link.
+    if (!parallelDetail || detail[mode] !== 'opening') return;
+    detail[mode] = 'linking';
+    detailQueue = detailQueue.then(async () => {
+      const m = mode === 'fly' ? perspMaterials() : null;
+      const post = m?.composite ?? compositeMaterial;
+      const materials = [m?.surface ?? surfaceMaterial, m?.movers ?? moverMaterial, post];
+      if (halfInk) materials.push(m?.ink ?? inkMaterial);
+      if (bareOn) materials.push(m?.bare ?? bareMaterial);
+      await nextTask();
+      if (disposed) return;
+      const eye = mode === 'fly' ? perspCamera : camera;
+      const props = (renderer as unknown as { properties: Properties }).properties;
+      await renderer.compileAsync(new THREE.Scene().add(...materials.map(screenMesh)), eye);
+      if (disposed) return;
+      const tile = townTarget(1, 1, mode === 'fly' && revz ? THREE.FloatType : THREE.UnsignedIntType);
+      const page = new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.NoColorSpace });
+      const geometry = poolProbe();
+      try {
+        for (const material of materials) {
+          await nextTask();
+          await idleHand();
+          if (disposed) return;
+          props.get(material).currentProgram?.getUniforms();
+          const pagePass = material === post || material === inkMaterial || material === m?.ink;
+          const mesh = new THREE.Mesh(pagePass ? screenGeometry : geometry, material);
+          mesh.frustumCulled = false;
+          const previous = renderer.getRenderTarget();
+          try {
+            renderer.setRenderTarget(pagePass ? page : tile.draw);
+            renderer.render(new THREE.Scene().add(mesh), postCamera);
+          } finally { renderer.setRenderTarget(previous); }
+          await waitDraw(renderer.getContext() as WebGL2RenderingContext, () => disposed);
+        }
+      } finally {
+        geometry.dispose();
+        page.dispose();
+        disposeTarget(tile);
+      }
+      // A player can switch to winter while linking.
+      const bare = m?.bare ?? bareMaterial;
+      if (bareOn && !materials.includes(bare) && !disposed) {
+        await renderer.compileAsync(new THREE.Scene().add(screenMesh(bare)), eye);
+        props.get(bare).currentProgram?.getUniforms();
+      }
+      await idleHand();
+      if (disposed) return;
+      detail[mode] = 'ready';
+      if (wearing === mode) {
+        detailSince = performance.now();
+        dress();
+      }
+    }).catch((error) => { if (!disposed) console.warn('Could not prepare detailed town materials', error); });
+  }
 
   const view: TownView = {
     canvas,
@@ -1486,7 +1616,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
       const was = renderer.getRenderTarget();
       renderer.setRenderTarget(eyeTarget().draw);
       const compiling = [renderer.compileAsync(scene, perspCamera)];
-      renderer.setRenderTarget(null);
+      renderer.setRenderTarget(pageTarget);
       compiling.push(renderer.compileAsync(postScene, postCamera), renderer.compileAsync(overlayScene, perspCamera));
       if (halfInk) {
         renderer.setRenderTarget(inkTarget());
@@ -1542,6 +1672,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     },
     started() {
       return starting === null;
+    },
+    detailReady() { return !opening || detail[wearing] === 'ready'; },
+    touchActive(down) {
+      if (parallelDetail && detail[wearing] !== 'ready') { fingerDown = down; lastTouch = performance.now(); }
     },
     render(signals: Signals) {
       // Packed: nothing is drawn, and nothing waited for, until the first frame's shaders are built.
@@ -1606,11 +1740,12 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
       su.uCamUp.value.set(...frame.up);
       su.uZOrigin.value.set(...frame.target);
       su.uZAxis.value.set(...frame.forward).multiplyScalar(2 / (CAMERA_FAR - CAMERA_NEAR));
-      su.uPencil.value = LOOK.pencil;
-      su.uHatch.value = LOOK.hatch;
+      const inkGain = Math.min(1, Math.max(0, (performance.now() - detailSince) / 250));
+      su.uPencil.value = LOOK.pencil * inkGain;
+      su.uHatch.value = LOOK.hatch * inkGain;
       su.uHatchSpacing.value = LOOK.hatchSpacing;
       su.uGlow.value = grade.glow;
-      su.uCanvas.value.set(canvas.width, canvas.height);
+      su.uCanvas.value.set(pageWidth, pageHeight);
       su.uTint.value.set(...grade.tint);
       su.uLift.value.set(...grade.lift);
 
@@ -1651,7 +1786,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
       const beyond = Math.min(1, Math.max(0.3, css / Math.max(1, LOOK.inkFarPx)));
       const detail = (LOOK.inkDetailFar + (1 - LOOK.inkDetailFar) * closeness) * beyond;
       const cu = compositeUniforms;
-      cu.uOut.value.set(canvas.width, canvas.height);
+      cu.uOut.value.set(pageWidth, pageHeight);
       cu.uPR.value = pixelRatio;
       const origin = project(frame, [0, 0, 0], width, height);
       cu.uOrigin.value.set(origin[0], height - origin[1]);
@@ -1671,9 +1806,9 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
       cu.uInner.value = inner / Math.max(1e-3, outline);
       cu.uDepthT.value = LOOK.inkDepth;
       cu.uWeights.value.set(LOOK.inkSilhouette, LOOK.inkSeam * detail, LOOK.inkCrease * detail);
-      cu.uWobble.value = LOOK.wobble;
+      cu.uWobble.value = LOOK.wobble * inkGain;
       cu.uBoil.value = LOOK.boil;
-      cu.uPaperAmt.value = LOOK.paper;
+      cu.uPaperAmt.value = LOOK.paper * inkGain;
       cu.uInk.value.set(...grade.ink);
       cu.uTint.value.set(...grade.tint);
       cu.uLift.value.set(...grade.lift);
@@ -1817,12 +1952,12 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
         renderer.render(unpackScene, postCamera);
       }
       mark('town');
-      if (halfInk) {
+      if (halfInk && !simple()) {
         renderer.setRenderTarget(inkTarget());
         renderer.render(inkScene, postCamera);
         mark('ink');
       }
-      renderer.setRenderTarget(null);
+      renderer.setRenderTarget(pageTarget);
       renderer.render(postScene, postCamera);
       mark('composite');
       const weather = weatherOf(signals);
@@ -1848,11 +1983,16 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
         renderer.setRenderTarget(ghostTarget());
         renderer.clear(true, true, false);
         renderer.render(ghostScene, camera);
-        renderer.setRenderTarget(null);
+        renderer.setRenderTarget(pageTarget);
         renderer.render(ghostPostScene, postCamera);
+      }
+      if (pageTarget && presentationScene) {
+        renderer.setRenderTarget(null);
+        renderer.render(presentationScene, postCamera);
       }
       drawCalls = renderer.info.render.calls;
       triangles = renderer.info.render.triangles;
+      prepareDetail(wearing);
     },
 
     stats(): ViewStats {
@@ -1861,6 +2001,11 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
     pending: () => pending.size,
 
     dispose() {
+      disposed = true;
+      if (opening) {
+        for (const mats of [opening.orbit, opening.fly]) for (const material of Object.values(mats)) material.dispose();
+        opening.post.dispose();
+      }
       clearGhost();
       for (const p of allPools) p.dispose();
       for (const d of structures.values()) d.alive = false;
@@ -1877,12 +2022,17 @@ export function createTownView(canvas: HTMLCanvasElement, opts: ViewOptions = {}
       if (eye) disposeTarget(eye);
       unpackMaterial?.dispose();
       inkRT?.dispose();
+      presentation?.dispose();
+      copyPage?.dispose();
       slotTex.dispose();
       windTex.dispose();
       noiseTex.dispose();
       screenGeometry.dispose();
       for (const m of [surfaceMaterial, bareMaterial, moverMaterial, capMaterial, overlayMaterial, paperMaterial, compositeMaterial, inkMaterial, heightMaterial, shadeMaterial, ghostMaterial, ghostComposite]) m.dispose();
-      if (persp) for (const m of Object.values(persp)) m?.dispose();      renderer.dispose();
+      if (persp) for (const m of Object.values(persp)) m?.dispose();
+      renderer.dispose();
+      if (debugHandles.__lcRenderer === renderer) delete debugHandles.__lcRenderer;
+      if (debugHandles.__lcMovers === movers.pool) delete debugHandles.__lcMovers;
     },
   };
   // ── a profiler for the measuring tools (src/fly/testing/judder.mjs) ─────────────────────────────

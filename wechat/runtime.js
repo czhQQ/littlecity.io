@@ -1,7 +1,6 @@
 // Small host surface needed by the original Three renderer and audio systems.
 exports.create = function create(wx, screen, host, platform = 'WeChat') {
   const listeners = new Map()
-  const audio = new Set()
   const born = Date.now()
   let previousViewport
   const positive = n => Number.isFinite(n) && n > 0
@@ -48,8 +47,15 @@ exports.create = function create(wx, screen, host, platform = 'WeChat') {
     return canvas
   }
   const performance = { now: () => Date.now() - born }
+  let lastFrameAt = -Infinity
+  function requestFrame(fn) {
+    // In the timer fallback, work done by the previous frame is already part
+    // of its 60 Hz interval. Only wait for the time left over.
+    const delay = platform === 'TapTap' ? Math.max(0, 1000/60 - (performance.now() - lastFrameAt)) : 33
+    return setTimeout(() => { lastFrameAt = performance.now(); fn(lastFrameAt) }, delay)
+  }
   const env = {
-    viewport, offscreen, performance, audio, wx,
+    viewport, offscreen, performance, wx,
     screen:{width:0,height:0},
     matchMedia: query => ({matches:query.includes('pointer: coarse') || query.includes('hover: none')}),
     navigator: { userAgent:platform+' MiniGame', platform, language:'zh-CN',
@@ -59,16 +65,14 @@ exports.create = function create(wx, screen, host, platform = 'WeChat') {
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type,new Set()); listeners.get(type).add(fn) },
     removeEventListener(type, fn) { if (listeners.has(type)) listeners.get(type).delete(fn) },
     dispatchEvent(event) { for (const fn of listeners.get(event.type) || []) { try { fn(event) } catch(e) { console.warn('设备音效或事件', e) } } },
-    requestAnimationFrame: host.requestAnimationFrame ? host.requestAnimationFrame.bind(host) : fn => setTimeout(() => fn(performance.now()), 33),
+    requestAnimationFrame: host.requestAnimationFrame ? host.requestAnimationFrame.bind(host) : requestFrame,
     cancelAnimationFrame: host.cancelAnimationFrame ? host.cancelAnimationFrame.bind(host) : clearTimeout
   }
   env.setViewport = function(v) { env.innerWidth = env.screen.width = v.width; env.innerHeight = env.screen.height = v.height; env.devicePixelRatio = v.pixelRatio }
   env.setViewport(viewport())
   if (wx.createWebAudioContext) {
     env.AudioContext = function() {
-      const context = wx.createWebAudioContext()
-      audio.add(context)
-      return context
+      return wx.createWebAudioContext()
     }
   }
   return env

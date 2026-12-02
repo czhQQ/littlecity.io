@@ -8,6 +8,7 @@ import { raidsOf } from '@/life/raid/raids'
 import { createStatsWatch } from '@/ui/stats/watch'
 import { isLandTool, type ItemId } from '@/ui/pieces'
 import { setSoundStorage } from '@/life/sound/volume'
+import { currentAudio } from '@/life/sound/context'
 import { t } from '@/i18n'
 import { addToDesktop } from '../taptap/platform'
 import { isTapTap } from './target'
@@ -54,6 +55,12 @@ export function start(wx:any, screen:any, env:any) {
   if(settings.weather!=='auto')render.signals.holdWeather(settings.weather)
   music.enable(settings.sound && settings.music)
   let xMove=0,zMove=0,yMove=0
+  let flightRequest: object | undefined, flightReady=false
+  function cancelFlightRequest() {
+    if (!flightRequest) return
+    flightRequest=undefined
+    hud.setState({preparingFlight:false})
+  }
   function refresh() {
     needsSync=false
     hud.setState({...settings,item:tool.item,style:tool.style,swatch:tool.swatch,length:tool.item!=='idle'&&isLandTool(tool.item)?tool.brush:tool.length,
@@ -109,7 +116,25 @@ export function start(wx:any, screen:any, env:any) {
       case 'undo':if(!render.undoMischief())model.undo();break
       case 'redo':model.redo();break
       case 'fit':render.home();break
-      case 'fly':render.fly(!render.flying);if(!render.flying)render.home();xMove=zMove=yMove=0;break
+      case 'fly':{
+        if(flightRequest){cancelFlightRequest();return}
+        if(isTapTap && !render.flying && !flightReady && render.view.prepareEye){
+          const ticket={}, town=render.signals
+          flightRequest=ticket
+          hud.setState({preparingFlight:true})
+          try {
+            // Show the cancel control while the builder remains playable.
+            await new Promise<void>(done=>env.requestAnimationFrame(done))
+            if(flightRequest!==ticket)return
+            await render.view.prepareEye()
+            flightReady=true
+            if(flightRequest!==ticket || !visible || render.signals!==town)return
+          } finally { if(flightRequest===ticket)cancelFlightRequest() }
+        }
+        render.fly(!render.flying)
+        if(!render.flying)render.home()
+        xMove=zMove=yMove=0;break
+      }
       case 'flyMove':{ const v=String(value).split(',');xMove=Number(v[0]);zMove=Number(v[1]);render.flyMove(xMove,zMove,yMove);return }
       case 'flyRise':yMove=Number(value);render.flyMove(xMove,zMove,yMove);return
       case 'grow':if(director.active)render.undoMischief();director.reset();await model.grow(String(value));break
@@ -168,20 +193,26 @@ export function start(wx:any, screen:any, env:any) {
   function frame(){
     raf=undefined
     if(!visible)return
-    const now=performance.now(),dt=previous? Math.max(0,Math.min(.10,(now-previous)/1000)):0
+    const now=performance.now(),gapMs=previous?Math.max(0,now-previous):0
     previous=now
     try {
-      model.tick(now)
+      // A cold GPU may spend several seconds linking. Give Tap players the full welcome
+      // interval from the first visible, editable town before automatic construction starts.
+      model.tick(now,!isTapTap || !first)
       const ready=model.poll(now)
       if(ready)render.dress(ready)
-      render.frame(dt)
+      render.frame(Math.min(.10,gapMs/1000),gapMs,model.busy)
       if(needsSync)refresh()
       const current=stats.update(render.view.stage,now)
       if(current)hud.setState({population:current.population??0,mood:current.mood,townEvent:current.silly ? t(current.silly.label)+' '+current.silly.n : ''})
       const hudChange=hud.draw(now,climate.position)
       render.overlay(surface,uploadResizedHud || hudChange)
       uploadResizedHud=false
-      if(first && render.view.started?.()!==false){first=false;wx.hideLoading?.()}
+      if(first && render.view.started?.()!==false){
+        first=false
+        env.onFirstTownFrame?.()
+        wx.hideLoading?.()
+      }
     } catch(error) {
       console.error('小镇画面',error)
       model.flush(); wx.hideLoading?.()
@@ -191,7 +222,7 @@ export function start(wx:any, screen:any, env:any) {
     }
     schedule()
   }
-  wx.setPreferredFramesPerSecond?.(30)
+  wx.setPreferredFramesPerSecond?.(isTapTap ? 60 : 30)
   function updateViewport(event?: {windowWidth:number; windowHeight:number}) {
     const next=env.viewport(event)
     if(next===size) return
@@ -209,14 +240,16 @@ export function start(wx:any, screen:any, env:any) {
   wx.onWindowResize?.(updateViewport)
   wx.onHide(()=>{
     visible=false
+    cancelFlightRequest()
     if(raf!==undefined)env.cancelAnimationFrame(raf)
     raf=undefined;previous=0;resetTouch();model.flush();music.visible(false)
-    for (const ctx of env.audio) if(ctx.state!=='closed')ctx.suspend?.()
+    currentAudio()?.suspend?.()
   })
   wx.onShow((opts:any)=>{
     updateViewport()
     visible=true;previous=0;music.visible(true)
-    if(settings.sound)for(const ctx of env.audio)if(ctx.state==='suspended')ctx.resume?.()
+    const ctx=currentAudio()
+    if(settings.sound && ctx?.state==='suspended')ctx.resume?.()
     schedule();void share.receive(isTapTap ? opts?.query?.sceneParam : opts?.query?.town)
     if (session) void session.inspect()
   })

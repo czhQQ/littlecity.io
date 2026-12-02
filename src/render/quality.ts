@@ -172,7 +172,7 @@ export interface Governor {
   frame(gapMs: number, moving: boolean, busy?: boolean, work?: number): number | null;
 }
 
-export function createGovernor(levels: number, start = 0, rough: (level: number) => boolean = () => false): Governor {
+export function createGovernor(levels: number, start = 0, rough: (level: number) => boolean = () => false, slowMedian: number = GOVERNOR.slowMedian): Governor {
   let level = Math.max(0, Math.min(levels - 1, start));
   let clock = 0;
   let quietUntil = GOVERNOR.settle;
@@ -223,7 +223,7 @@ export function createGovernor(levels: number, start = 0, rough: (level: number)
     }
     const longAt = Math.min(GOVERNOR.longFrame, median * GOVERNOR.longRatio);
     const long = s.filter((g) => g > longAt).length / s.length;
-    if (median > GOVERNOR.slowMedian || long >= GOVERNOR.slowShare) return { verdict: 'slow', median, long };
+    if (median > slowMedian || long >= GOVERNOR.slowShare) return { verdict: 'slow', median, long };
     return { verdict: median <= GOVERNOR.fastMedian && p90 <= GOVERNOR.fastP90 && long <= GOVERNOR.fastShare ? 'fast' : 'ok', median, long };
   };
   /** The level to step down to from a window whose median frame was this long (the level now: nowhere to go). */
@@ -235,7 +235,7 @@ export function createGovernor(levels: number, start = 0, rough: (level: number)
   const helped = (v: Verdict): boolean => {
     if (!attempt) return true;
     // Slow by its median: the median must have come down. Slow by its long frames only: those must have.
-    if (attempt.median > GOVERNOR.slowMedian) return v.median <= attempt.median * GOVERNOR.worth;
+    if (attempt.median > slowMedian) return v.median <= attempt.median * GOVERNOR.worth;
     return v.median <= attempt.median * 1.1 && v.long <= attempt.long * GOVERNOR.worthLong;
   };
 

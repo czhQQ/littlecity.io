@@ -160,6 +160,10 @@ export interface TownView {
    * background): render draws nothing until then. Absent or true: what render drew is on screen.
    */
   started?(): boolean;
+  /** Whether the current camera's detailed surface and ink shaders have finished linking. */
+  detailReady?(): boolean;
+  /** Native touch host: postpone promotion to detailed materials until the player's hand is up. */
+  touchActive?(down: boolean): void;
   /**
    * False where building a shader stops the page for seconds and cannot be done in the background (Firefox
    * on Windows): there, the shaders that many never need (fly mode's, the bare trees') are left until they

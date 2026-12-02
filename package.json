@@ -15,6 +15,7 @@
     "build:taptap": "node scripts/build.mjs --taptap",
     "pack:taptap": "node scripts/build.mjs --taptap --pack",
     "test:taptap": "node --experimental-strip-types --test server/taptap-auth.test.mjs && node scripts/smoke.mjs --taptap",
+    "bench:taptap": "node scripts/smoke.mjs --taptap --performance",
     "typecheck:wechat": "tsc --noEmit -p tsconfig.wechat.json",
     "test:wechat": "node scripts/smoke.mjs",
     "typecheck": "tsc --noEmit",

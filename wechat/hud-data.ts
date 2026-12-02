@@ -20,7 +20,7 @@ export interface HudState {
   loginStatus?: string;
   codeShareOnly?: boolean; canAddToDesktop?: boolean; canSavePostcard?: boolean;
   item: string; swatch: number | 'auto'; style: number; length: number;
-  canUndo: boolean; canRedo: boolean; flying: boolean;
+  canUndo: boolean; canRedo: boolean; flying: boolean; preparingFlight?: boolean;
   townName: string; towns: readonly HudTown[]; guide: readonly HudGuide[];
   music: boolean; sound: boolean; rebuild: boolean; raiders: boolean;
   time: string; season: string; weather: string;

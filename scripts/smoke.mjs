@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { captureHighDpi } from './visual-smoke.mjs'
+import { measureTapPerformance } from './tap-performance.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const isTapTap=process.argv.includes('--taptap')
@@ -15,6 +16,8 @@ const out=process.env.LC_QA_PACKAGE || (isTapTap?path.join(root,'taptap-dist','g
 const qa=process.env.LC_QA_REPORTS || (isTapTap?path.join(root,'验收','TapTap'):path.join(root,'验收'))
 const visual=process.argv.includes('--baseline')?'baseline':process.argv.includes('--candidate')?'candidate':null
 const controls=process.argv.includes('--controls')
+const performanceRun=isTapTap && process.argv.includes('--performance')
+const historical=performanceRun && !process.argv.includes('--fresh')
 const branding=process.argv.includes('--branding')
 const gameTitle='小小城手记'
 const atlasIds=(controls||branding)?JSON.parse((await readFile(path.join(root,'wechat/hud-icon-index.ts'),'utf8')).match(/export const iconIds = (\[[^\n]+?\]);/)[1]):[]
@@ -25,9 +28,13 @@ const temp=process.env.LC_QA_TEMP || path.join(qa,'tmp')
 await mkdir(temp,{recursive:true})
 process.env.TEMP=process.env.TMP=process.env.TMPDIR=temp
 const binary=process.env.CHROME_PATH || ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync)
-const browser=await chromium.launch({executablePath:binary,headless:true,args:['--enable-unsafe-swiftshader','--use-angle=swiftshader']})
+const gpuArgs=performanceRun
+  ? ['--enable-gpu','--disable-software-rasterizer','--disable-gpu-shader-disk-cache',
+    ...(process.platform==='win32'?['--use-angle=d3d11']:[])]
+  : ['--enable-unsafe-swiftshader','--use-angle=swiftshader']
+const browser=await chromium.launch({executablePath:binary,headless:true,args:gpuArgs})
 try {
-  const device=visual?{width:390,height:844,dpr:3}:{width:390,height:760,dpr:controls?2:1}
+  const device=visual||performanceRun?{width:390,height:844,dpr:3}:{width:390,height:760,dpr:controls?2:1}
   const page=await browser.newPage({viewport:{width:device.width,height:device.height},deviceScaleFactor:device.dpr})
   const faults=[], steps=[]
   page.on('pageerror',err=>faults.push(String(err)))
@@ -89,13 +96,25 @@ try {
       letters.push(word)
       return draw.call(this,t,x,y,...a)
     }
-    proto.clearRect=function(...a){if(!hudCanvas || hudCanvas===this.canvas){letters.length=0;icons.length=0}return clear.apply(this,a)}
+    proto.clearRect=function(x,y,w,h){
+      if(!hudCanvas || hudCanvas===this.canvas) {
+        if(x===0 && y===0 && w>=this.canvas.width && h>=this.canvas.height) { letters.length=0;icons.length=0 }
+        else {
+          const sx=this.canvas.width/width, sy=this.canvas.height/height
+          for(const marks of [letters,icons]) for(let i=marks.length-1;i>=0;i--) {
+            const p=marks[i]
+            if(p.x*sx>=x && p.x*sx<x+w && p.y*sy>=y && p.y*sy<y+h)marks.splice(i,1)
+          }
+        }
+      }
+      return clear.call(this,x,y,w,h)
+    }
     if(controlsTown) {
       const drawImage=proto.drawImage
       const readPixels=proto.getImageData, fillRect=proto.fillRect
       proto.getImageData=function(x,y,w,h,...rest){
-        if(this.canvas===hudCanvas && x===0 && w===this.canvas.width && y>0 && h<this.canvas.height && partialReads.length<40) {
-          partialReads.push({y,height:h,canvasHeight:this.canvas.height,width:w})
+        if(this.canvas===hudCanvas && w>1 && h>1 && y>0 && h<this.canvas.height && partialReads.length<40) {
+          partialReads.push({x,y,height:h,canvasHeight:this.canvas.height,width:w,canvasWidth:this.canvas.width})
         }
         return readPixels.call(this,x,y,w,h,...rest)
       }
@@ -133,6 +152,7 @@ try {
         localStorage.setItem(k,v)
       }, removeStorageSync:k=>localStorage.removeItem(k),getStorageInfoSync:()=>({keys:Object.keys(localStorage)}),
       showLoading:()=>log.push('loading'),hideLoading:()=>log.push('loaded'),
+      setPreferredFramesPerSecond:fps=>log.push('fps:'+fps),
       showModal:o=>{modals.push(o.title);if(o.title==='隐私政策')q.privacyNotice=o.content
         else if(['收到一座小镇','分享这座大城镇'].includes(o.title))o.success?.({confirm:true})
         else if(o.editable)o.success?.({confirm:true,content:q.input??o.content})},
@@ -164,7 +184,7 @@ try {
       menuShare(){return events.ShareAppMessage?.at(-1)?.()},
       resize(w,h,ratio){width=w;height=h;dpr=ratio;emit('WindowResize',{windowWidth:w,windowHeight:h})},
       select(label){const word=letters.findLast(v=>v.t===label);if(!word)return false;tap(word.x+2,word.y);return true}}
-  },{device,seeded:visual?fixture.code:null,controlsTown:(controls||branding)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null,isTapTap})
+  },{device,seeded:visual?fixture.code:null,controlsTown:(controls||branding||historical)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null,isTapTap})
   async function open() {
     await page.goto('http://littlecity.test')
     await page.addScriptTag({url:'http://littlecity.test/boot.js'})
@@ -172,7 +192,10 @@ try {
     const errors=await page.evaluate(()=>q.modals.filter(x=>x.includes('未能')||x.includes('中断')))
     assert.deepEqual([errors,faults],[[],[]])
     await page.waitForFunction(()=>q.letters.length>0)
-    if(isTapTap)assert.equal(await page.evaluate(()=>typeof window.wx),'undefined')
+    if(isTapTap) {
+      assert.equal(await page.evaluate(()=>typeof window.wx),'undefined')
+      assert.ok(await page.evaluate(()=>q.log.includes('fps:60')),'TapTap uses the native 60 Hz scheduler')
+    }
   }
   const words=()=>page.evaluate(()=>q.letters.map(w=>w.t))
   async function click(label) {
@@ -387,7 +410,26 @@ try {
       return {width:w,height:h,buttons:icons.map(({id,x,y})=>({id,x,y}))}
     }
     const evidence=[]
+    const townBuffers=()=>page.evaluate(()=>{
+        const env=GameGlobal.littleCityEnvironment, renderer=env.__lcRenderer
+        const bind=renderer.setRenderTarget, town=[]
+        renderer.setRenderTarget=function(target,...args) {
+          if(target?.textures.length===2) town.push({width:target.width,height:target.height,id:target.texture.uuid})
+          return bind.call(this,target,...args)
+        }
+        try { env.__lc.view.render(q.signals) } finally { renderer.setRenderTarget=bind }
+        return {town,screen:[q.screen.width,q.screen.height],hud:[q.hud.width,q.hud.height]}
+    })
     await launch()
+    if(isTapTap) {
+      const buffers=await townBuffers()
+      assert.deepEqual(buffers.hud,buffers.screen)
+      assert.deepEqual(buffers.screen,[device.width*device.dpr,device.height*device.dpr])
+      assert.ok(buffers.town.length,'真实城镇使用颜色和墨线双纹理')
+      for(const {width:w,height:h} of buffers.town) {
+        assert.ok(w*h<=720*1280 && w>=device.width && h>=device.height,'城镇分辨率在 GPU 预算内且覆盖逻辑像素')
+      }
+    }
     const initial=Object.fromEntries(modes.map(m=>[m.key,m.initial]))
     const manual=Object.fromEntries(modes.map(m=>[m.key,m.target]))
     const automatic=Object.fromEntries(modes.map(m=>[m.key,m.ids[0]]))
@@ -498,9 +540,28 @@ try {
     assert.equal((await live()).weather,'auto')
     assert.equal((await live()).kind,beforeWeather.kind,'取消后恢复预览前的自然天气')
     assert.equal(await writes(),beforeCancel,'取消不保存')
+    const buildTarget=isTapTap ? (await townBuffers()).town[0].id : null
     const wings=await page.evaluate(()=>q.icons.find(i=>i.id==='wings'))
+    if(isTapTap) {
+      await page.evaluate(()=>{
+        const view=GameGlobal.littleCityEnvironment.__lc.view
+        const prepare=view.prepareEye.bind(view)
+        const gate=new Promise(done=>{q.finishFlightPreparation=done})
+        view.prepareEye=()=>{
+          q.flightPreparationStarted=true
+          return Promise.all([prepare(),gate]).then(()=>undefined)
+        }
+      })
+      await tap(wings.x,wings.y)
+      await page.waitForFunction(()=>q.flightPreparationStarted && q.letters.some(w=>w.t.startsWith('正在准备飞行')))
+      await tap(wings.x,wings.y)
+      await page.waitForFunction(()=>!q.letters.some(w=>w.t.startsWith('正在准备飞行')))
+      assert.equal(await eye(),null,'取消准备时玩家仍在建造视角')
+      await page.evaluate(()=>q.finishFlightPreparation())
+    }
     await tap(wings.x,wings.y)
     await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null)
+    if(isTapTap) assert.equal((await townBuffers()).town[0].id,buildTarget,'建造和飞行复用同一城镇绘制目标')
     const orientation=await eye()
     await header(time)
     const flightRail=await rail(time), night=flightRail.point(time.ids.indexOf('night'))
@@ -515,11 +576,18 @@ try {
     assert.ok(await closed())
     const direction=await eye()
     assert.ok(direction && Math.abs(direction.yaw-orientation.yaw)<1e-6 && Math.abs(direction.pitch-orientation.pitch)<1e-6,'飞行中拖动滑条不旋转镜头')
+    const partialReads=await page.evaluate(()=>q.partialReads.splice(0))
+    assert.ok(partialReads.some(r=>r.height<r.canvasHeight/2),'滑块移动应在离屏 HUD 上读取局部像素')
+    const pad=await page.evaluate(()=>{const label=q.letters.findLast(v=>v.t==='前');return {x:label.x,y:label.y+31}})
+    await touch('Start',pad)
+    const ahead={x:pad.x+10,y:pad.y-20}
+    await touch('Move',ahead)
+    await touch('End',ahead)
+    const padReads=await page.evaluate(()=>q.partialReads.slice())
+    assert.ok(padReads.some(r=>r.y>r.canvasHeight/2 && r.width*r.height<r.canvasWidth*r.canvasHeight*.1),'摇杆移动只读取屏幕下方的小块纹理')
     await click('回到全岛')
     assert.equal(await eye(),null)
     assert.equal((await state())[0].code,startCode)
-    const partialReads=await page.evaluate(()=>q.partialReads)
-    assert.ok(partialReads.some(r=>r.height<r.canvasHeight/2),'滑块移动应在离屏 HUD 上读取局部像素')
     await page.setViewportSize({width:device.width,height:device.height})
     await launch()
     await mainButtons(automatic)
@@ -528,14 +596,21 @@ try {
     assert.deepEqual(await page.evaluate(()=>q.modals),[])
     return {
       citySha256,normal,compact,manual,automatic,evidence,
-      hudPartialReads:partialReads.slice(0,3),faults,checks:[
+      hudPartialReads:partialReads.slice(0,3),flightPadReads:padReads.slice(0,3),faults,checks:[
         '三条轨道按原作顺序显示全部刻度，实际触摸拖动实时改变渲染信号和滑块像素位置',
         '预览期间不写入设置，松手保存最近档位并吸附，重启恢复确认选择',
         '点击刻度切换三种自动模式，系统取消与后台中断还原自动状态，重启后继续使用',
         '滑条覆盖建造和飞行手势，小屏仍可操作全部刻度和飞行入口',
       ]}
   }
-  if(visual) {
+  if(performanceRun) {
+    const metrics=await measureTapPerformance(page,device)
+    assert.deepEqual(faults,[])
+    const town=historical?'旧存档':'新岛'
+    const result={town,citySha256:createHash('sha256').update(modules.city).digest('hex'),...metrics}
+    await writeFile(path.join(qa,'核显性能-'+town+'.json'),JSON.stringify(result,null,2)+'\n')
+    console.log(JSON.stringify(result,null,2))
+  } else if(visual) {
     await captureHighDpi({page,visual,device,qa,fixture,faults,sha256:createHash('sha256').update(modules.city).digest('hex')})
   } else if(branding) {
     const result=await checkBranding()
@@ -601,6 +676,19 @@ try {
     await click('导入的小镇');await click('分享迁移');await click('查看小镇明信片')
     await page.waitForFunction(()=>q.log.includes('postcard'))
     assert.ok(await page.evaluate(()=>q.photo.startsWith('data:image/jpeg')))
+    const postcardColors=await page.evaluate(async()=>{
+      const photo=new Image()
+      photo.src=q.photo
+      await photo.decode()
+      const tile=document.createElement('canvas')
+      tile.width=tile.height=32
+      const ctx=tile.getContext('2d')
+      ctx.drawImage(photo,0,0,32,32)
+      const data=ctx.getImageData(0,0,32,32).data, colors=new Set()
+      for(let i=0;i<data.length;i+=4)colors.add((data[i]>>4)*256+(data[i+1]>>4)*16+(data[i+2]>>4))
+      return colors.size
+    })
+    assert.ok(postcardColors>=12,'同步导出的明信片须包含实际城镇画面')
     await click('导入的小镇');await click('分享迁移');await click('保存小镇明信片')
     await page.waitForFunction(()=>q.log.includes('album'))
     assert.ok(await page.evaluate(()=>q.album.startsWith('data:image/jpeg')))

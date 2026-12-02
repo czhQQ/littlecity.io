@@ -58,6 +58,8 @@ def build_archive(game):
         shutil.copytree(game, snapshot)
         pack_game(snapshot, config, False)
         packed = snapshot.parent / "game.zip"
+        if packed.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError("The TapTap startup package exceeds 4 MiB")
         expected = {p.relative_to(snapshot).as_posix(): p for p in snapshot.rglob("*") if p.is_file()}
         with zipfile.ZipFile(packed) as archive:
             names = archive.namelist()

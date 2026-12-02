@@ -223,6 +223,29 @@ describe('the terrain layer', () => {
     expect(lowest).toBeLessThan(-0.5);
   });
 
+  test('an open-water patch and its gridded coastal neighbour share the exact same edge', () => {
+    const terrain = new TerrainBuilder(1).set(19, 6, 1).build();
+    const town = resolveShape(emptyWorld(1), terrain, { rules: [] });
+    // The 4×4 patch at (12,4) ends at the chunk boundary. The patch to its east contains a shore.
+    const seam = (x: number) => {
+      const mesh = meshOf(town, x, 6);
+      const segments: number[][] = [];
+      for (let i = 0; i < mesh.pattern.length; i += 3) {
+        if (mesh.pattern[i] !== PATTERN.water) continue;
+        const along: number[] = [];
+        for (let v = i; v < i + 3; v++) {
+          const px = mesh.position[v * 3], pz = mesh.position[v * 3 + 2]!;
+          if (px === 16 && pz >= 4 && pz <= 8) along.push(pz);
+        }
+        if (along.length === 2) segments.push(along.sort((a, b) => a - b));
+      }
+      return segments.sort((a, b) => a[0]! - b[0]!);
+    };
+    const expected = Array.from({ length: 16 }, (_, i) => [4 + i / 4, 4 + (i + 1) / 4]);
+    expect(seam(15)).toEqual(expected);
+    expect(seam(16)).toEqual(expected);
+  });
+
   test('the hash changes exactly when the chunk would: flat ground ignores what is built on it, a step does not', () => {
     const chunk = chunkOf(20, 20);
     const base = terrainLayer.hash(chunk, plan);

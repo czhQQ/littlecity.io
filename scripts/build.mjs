@@ -68,7 +68,8 @@ if (tapTarget) {
 }
 await writeFile(configPath,JSON.stringify(config,null,2)+'\n')
 for(const dir of ['guide','music']){
-  await cp(from('public',dir),path.join(out,dir),{recursive:true})
+  const source = tapTarget ? from('taptap','media',dir) : from('public',dir)
+  await cp(source,path.join(out,dir),{recursive:true})
   if(!tapTarget) await writeFile(path.join(out,dir,'game.js'),'// Packaged Little City '+dir+' resources.\n')
 }
 await cp(from('public','og.jpg'),path.join(out,'share.jpg'))

@@ -78,6 +78,14 @@ describe('the governor', () => {
     for (let i = 1; i < ups.length; i++) expect(ups[i]!.at - ups[i - 1]!.at).toBeGreaterThan(GOVERNOR.backoff * 2 ** (i - 1));
   });
 
+  test('a native 60 Hz budget holds at refresh rate and reduces sustained 20 ms frames', () => {
+    const governor = createGovernor(3, 0, undefined, 19);
+    for (let i = 0; i < 600; i++) expect(governor.frame(1000 / 60, true)).toBeNull();
+    let reduced = false;
+    for (let i = 0; i < 600 && !reduced; i++) reduced = governor.frame(20.2, true) === 1;
+    expect(reduced).toBe(true);
+  });
+
   test('a device that slows down later (a hot phone) steps down then; once fast again it comes back up', () => {
     let hot = true;
     const g = createGovernor(5);

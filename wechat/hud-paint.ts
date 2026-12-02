@@ -2,6 +2,8 @@ import { atlasCell, atlasColumns, iconIds } from './hud-icon-index';
 
 export const ink = '#392f29', muted = '#776b5a', paper = '#fffaf0', line = '#a69983', leaf = '#dceac1';
 export interface Rect { x: number; y: number; w: number; h: number }
+// A full repaint can also report the guaranteed transparent interval between the controls.
+export type HudUpdate = boolean | Rect | { clearRows: [number, number] };
 export const inside = (r: Rect, x: number, y: number) => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 export const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 const icons = new Map(iconIds.map((id, index) => [id, index]));

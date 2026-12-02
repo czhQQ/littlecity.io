@@ -68,7 +68,7 @@ export class VertexPool {
   private slotDirty: Span[] = [];
 
   /** Adds or replaces an entry. The entry keeps its slot unless one is given. */
-  put(key: string, hash: number, mesh: MeshData, slot?: number): PoolEntry {
+  put(key: string, hash: number, mesh: MeshData, slot?: number, kind?: 'layer'): PoolEntry {
     const old = this.entries.get(key);
     const keepSlot = slot ?? old?.slot ?? 0;
     if (old) {
@@ -76,7 +76,7 @@ export class VertexPool {
       this.entries.delete(key); // before reserve(), so a compaction reclaims its range
     }
     const n = mesh.position.length / 3;
-    this.reserve(n);
+    this.reserve(n, kind === 'layer' && !old);
     const offset = this.count;
     const mist = pack(this, offset, mesh, keepSlot);
     const beams = mist > 0, solid = mist < n;
@@ -167,14 +167,19 @@ export class VertexPool {
   }
 
   /** Makes room for `n` more vertices, reclaiming retired ranges before growing. */
-  private reserve(n: number): void {
+  private reserve(n: number, firstLayer: boolean): void {
     if (this.count + n <= this.capacity) {
       this.maybeCompact();
       return;
     }
     this.compact();
     if (this.count + n <= this.capacity) return;
-    const capacity = Math.max(MIN_CAPACITY, Math.ceil((this.count + n) * 1.5));
+    const required = this.count + n;
+    // The complete terrain layers arrive after the structures. Leaving half
+    // their size unused reserves that space twice, in JS and on the GPU.
+    // Subsequent edits and growing actors keep the normal 50% growth margin.
+    const spare = firstLayer ? Math.min(MIN_CAPACITY, Math.ceil(required * 0.08)) : Math.ceil(required * 0.5);
+    const capacity = Math.max(MIN_CAPACITY, required + spare);
     const grow = <T extends Float32Array | Int8Array | Uint8Array | Uint16Array>(old: T, size: number): T => {
       const next = new (old.constructor as new (n: number) => T)(capacity * size);
       next.set(old.subarray(0, this.count * size));

@@ -1,7 +1,7 @@
 import type { DrawerId, ItemId } from '@/ui/pieces';
 import { growthOf, maxLengthOf } from '@/ui/length';
 import { GAME_TITLE } from './game-title';
-import { Paint, clamp, inside, ink, muted, paper, line, leaf, type Rect } from './hud-paint';
+import { Paint, clamp, inside, ink, muted, paper, line, leaf, type Rect, type HudUpdate } from './hud-paint';
 import { ClimateSlider, climateButtons, type ClimateMode } from './hud-climate';
 import {
   drawers, defaultState, islandTypes, settings, styleNames, swatchColors, toolNames, toolTips, toolsIn, townTypes,
@@ -39,6 +39,8 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
   // eslint-disable-next-line prefer-const -- Preserve declaration order for the verified 1.0.0 bundle.
   let notice = '', noticeUntil = 0, hintUntil = Date.now()+9000, showHint = true;
   let stickX = 0, stickY = 0, stickCX = 0, stickCY = 0, stickRadius = 36;
+  let stickChanged = false, stickIsolated = false;
+  let clearFrom = 0, clearTo = 0;
   const explained = new Set<string>();
   const images = new Map<string,CanvasImageSource | null>();
   let requestedGuideImage = '';
@@ -101,6 +103,12 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     } else paint.icon(icon,r.x+(r.w-24)/2,r.y+(r.h-24)/2,24);
     ctx.restore(); hit(r,enabled ? fn : undefined);
   }
+  function paintStick() {
+    paint.circle(stickCX,stickCY,46,'rgba(255,250,240,.78)',ink,1.6);
+    paint.text('前',stickCX,stickCY-31,11,muted,'center'); paint.text('后',stickCX,stickCY+31,11,muted,'center');
+    paint.text('‹',stickCX-32,stickCY,19,muted,'center'); paint.text('›',stickCX+32,stickCY,19,muted,'center');
+    paint.circle(stickCX+stickX*25,stickCY-stickY*25,16,'#bad5a9',ink,1.5);
+  }
   function home(left:number,right:number,top:number,bottom:number) {
     const available = right-left;
     const capsule=view.capsule;
@@ -157,14 +165,14 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     }
     const flyPos=afterControls(94);
     if(state.flying)contentBottom=Math.max(contentBottom,flyPos.y+buttonH);
+    clearFrom=contentBottom+8;
     climate.box={x:left,y:Math.min(contentBottom+7,bottom-111),w:Math.min(460,available),h:111};
     if (state.flying) {
       smallButton({...flyPos,w:94,h:buttonH},'island','回到全岛',()=>act('fly'));
       const cy=bottom-53; stickRadius=36; stickCX=left+54; stickCY=cy;
-      paint.circle(stickCX,cy,46,'rgba(255,250,240,.78)',ink,1.6);
-      paint.text('前',stickCX,cy-31,11,muted,'center'); paint.text('后',stickCX,cy+31,11,muted,'center');
-      paint.text('‹',stickCX-32,cy,19,muted,'center'); paint.text('›',stickCX+32,cy,19,muted,'center');
-      paint.circle(stickCX+stickX*25,cy-stickY*25,16,'#bad5a9',ink,1.5);
+      clearTo=cy-52;
+      stickIsolated = cy-49 > contentBottom+6 && stickCX+49 < right-62;
+      paintStick();
       hit({x:stickCX-48,y:cy-48,w:96,h:96},undefined,'stick');
       for (const [index,label] of ['升高','降低'].entries()) {
         const r={x:right-59,y:cy-43+index*47,w:59,h:40};
@@ -186,7 +194,8 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
         ? {x:dockX+82+(space-64)/2,y:rowY-2,w:64,h:40}
         : {x:dockX,y:rowY-46,w:64,h:40};
     }
-    smallButton({x:dockX+dockW-flyW,y:rowY,w:flyW,h:37},'wings',wide?'飞行':'',()=>act('fly'));
+    clearTo=Math.min(rowY-2, privacyButton?.y ?? rowY)-4;
+    smallButton({x:dockX+dockW-flyW,y:rowY,w:flyW,h:37},'wings',wide?(state.preparingFlight?'取消':'飞行'):'',()=>act('fly'));
     smallButton({x:dockX+dockW-flyW-44,y:rowY,w:38,h:37},'island','',()=>act('fit'));
     smallButton({x:dockX+dockW-flyW-88,y:rowY,w:38,h:37},'guide','',()=>open('guide'));
     paint.panel(dock); hit(dock);
@@ -232,6 +241,7 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     if(showHint && !page() && !notice && !state.busy) {
       const text='点岛面建造，拖动旋转，双指缩放';
       const y=Math.min(rowY,privacyButton?.y ?? rowY)-32;
+      clearTo=Math.min(clearTo,y-4);
       paint.box({x:(left+right)/2-109,y,w:218,h:25},'rgba(255,250,240,.95)','#998c76',12);
       paint.text(text,(left+right)/2,y+12,12,ink,'center');
     }
@@ -416,12 +426,25 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
       paint.box({x:box.x+box.w-8,y:content.y+(content.h-barH)*pageOffset/pageMax,w:3,h:barH},'#bdb09b','',2);
     }
   }
-  function draw(_now?: number, readPosition?: (mode:ClimateMode)=>number): boolean | Rect {
+  function draw(_now?: number, readPosition?: (mode:ClimateMode)=>number): HudUpdate {
     const now=Date.now();
     if(showHint && now>=hintUntil){showHint=false;dirty=true;}
     if(notice && now>=noticeUntil){notice='';dirty=true;}
     const scaleX=canvas.width/view.width, scaleY=canvas.height/view.height;
     climate.update(readPosition);
+    if (stickChanged) {
+      stickChanged=false;
+      if (!dirty && stickIsolated && state.flying && !page() && !climate.mode && !state.busy && !notice) {
+        const x=Math.max(0,Math.floor((stickCX-49)*scaleX)), y=Math.max(0,Math.floor((stickCY-49)*scaleY));
+        const w=Math.min(canvas.width,Math.ceil((stickCX+49)*scaleX))-x;
+        const h=Math.min(canvas.height,Math.ceil((stickCY+49)*scaleY))-y;
+        // The pad is translucent. Clear its previous thumb and base before repainting.
+        ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(x,y,w,h);
+        ctx.setTransform(scaleX,0,0,scaleY,0,0); paintStick();
+        return {x,y,w,h};
+      }
+      dirty=true;
+    }
     if(!dirty){
       if(!climate.changed(scaleX))return false;
       climate.paint(paint,scaleX,true);
@@ -439,11 +462,12 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
       hits=[]; hit({x:0,y:0,w:view.width,h:view.height},state.canSkip ? ()=>act('skipGrowth') : undefined);
       ctx.fillStyle='rgba(49,48,42,.25)';ctx.fillRect(0,0,view.width,view.height);
     }
-    const message=typeof state.busy==='string' && state.busy?state.busy:state.busy?'小镇建设中…':notice;
+    const message=typeof state.busy==='string' && state.busy?state.busy:state.busy?'小镇建设中…':state.preparingFlight?'正在准备飞行，再点飞行按钮可取消':notice;
     if(message) {
       const w=Math.min(right-left-12,316),lines=paint.wrap(message,w-30,14),h=lines.length*21+15;
       const x=(left+right-w)/2, middle=state.busy?(top+bottom)/2:page()?Math.max(top+82,bottom*.3):bottom-174;
       const y=clamp(middle-h,top+44,bottom-h);
+      clearTo=Math.min(clearTo,y-4);
       paint.box({x,y,w,h},'#40392f','#f2e7d3',12);
       lines.forEach((s,i)=>paint.text(s,x+w/2,y+18+i*21,14,paper,'center'));
       if(state.busy && state.canSkip) smallButton({x:(left+right)/2-51,y:y+h+8,w:102,h:40},'grow','马上完成',()=>act('skipGrowth'));
@@ -456,7 +480,15 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
       paint.text('隐私政策',r.x+r.w/2,r.y+r.h/2,13,ink,'center',true);
       hit(r,()=>act('privacy',undefined,false));
     }
-    if(climate.mode)climate.paint(paint,scaleX);
+    if(climate.mode) {
+      climate.paint(paint,scaleX);
+      clearFrom=Math.max(clearFrom,climate.box.y+climate.box.h+8);
+    }
+    // Sheets and growth screens dim the whole canvas. On the island the ocean
+    // between the upper and lower controls contains no HUD pixels to blend.
+    if(!page() && !state.busy && clearTo>clearFrom+2) {
+      return {clearRows:[Math.ceil(clearFrom*scaleY),Math.floor(clearTo*scaleY)]};
+    }
     return true;
   }
   function target(x:number,y:number): Hit | undefined {
@@ -473,7 +505,9 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
   }
   function joystick(x:number,y:number) {
     const dx=(x-stickCX)/stickRadius,dy=(stickCY-y)/stickRadius,m=Math.max(1,Math.hypot(dx,dy));
-    stickX=dx/m;stickY=dy/m;dispatch('flyMove',stickX.toFixed(3)+','+stickY.toFixed(3)); dirty=true;
+    const nextX=dx/m,nextY=dy/m;
+    if(stickX!==nextX || stickY!==nextY)stickChanged=true;
+    stickX=nextX;stickY=nextY;dispatch('flyMove',stickX.toFixed(3)+','+stickY.toFixed(3));
   }
   function touchStart(x:number,y:number) {
     const h=target(x,y); if (!h || active) return false;
@@ -495,7 +529,7 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
   }
   function release() {
     const drag=active?.hit.drag;
-    if(drag==='stick'){stickX=stickY=0;dispatch('flyMove','0,0');dirty=true;}
+    if(drag==='stick'){stickChanged ||= stickX!==0 || stickY!==0;stickX=stickY=0;dispatch('flyMove','0,0');}
     if(drag==='up'||drag==='down')dispatch('flyRise',0);
     active=null;
   }
