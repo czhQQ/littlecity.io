@@ -25,8 +25,9 @@ import { isLandTool, isMischiefTool, trayItem, type ItemId } from '@/ui/pieces';
 import { createCollector, type Collector } from '@/ui/unlock';
 import { encodeTown, readTownFile } from '@/world/save';
 import { createTownShelf, type StorageApi } from './model-storage';
+import { savePrefix } from './target';
 
-const PREFS = 'littlecity.wx.settings.v1';
+const PREFS = savePrefix + 'settings.v1';
 const grownNames: Record<Character, string> = {
   harbour: '海港小镇', marble: '大理石之城', castle: '城堡小镇', market: '集市小镇',
   river: '河畔小镇', farming: '农耕村庄', hill: '山丘小镇', gardens: '花园小镇',
@@ -133,7 +134,7 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
   };
   autosave = createAutosave({
     storage, world: () => game.world, write: (w) => shelf.save(w, worthKeeping),
-    onFail: () => notice('微信暂时无法保存进度。可以复制小镇代码备份。'),
+    onFail: () => notice('本机暂时无法保存进度。可以复制小镇代码备份。'),
   });
   if (!shelf.initial) autosave.schedule();
   collector = createCollector({
@@ -209,7 +210,7 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
       if (!validSetting(key, value)) return false;
       settings[key] = value;
       try { storage.setItem(PREFS, JSON.stringify(settings)); }
-      catch { notice('设置已在本次游戏生效，微信暂时无法记住。'); }
+      catch { notice('设置已在本次游戏生效，本机暂时无法记住。'); }
       changed();
       return true;
     },
@@ -289,7 +290,7 @@ export function createModel(wx: StorageApi, events: ModelEvents = {}) {
       shelf.detach();
       shelf.suggestName('导入的小镇');
       restart(resume(result.world));
-      return flush() ? null : '小镇已打开，微信暂时无法保存。';
+      return flush() ? null : '小镇已打开，本机暂时无法保存。';
     },
     async towns() { flush(); return shelf.list(); },
     openTown(id: string): string | null {

@@ -2,3 +2,5 @@
 /wechat/game.json text eol=lf
 /wechat/runtime.js text eol=lf
 /wechat/native-compat.js text eol=lf
+/taptap/game.js text eol=lf
+/taptap/game.json text eol=lf

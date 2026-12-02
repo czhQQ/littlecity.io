@@ -18,12 +18,12 @@ const titles: Record<Page,string> = { menu:'小镇手册', towns:'我的小镇',
   transfer:'分享与迁移', tools:'工具设置', help:'怎么玩' };
 const choiceName = (mode: keyof typeof settings, value: string) => settings[mode].find(v=>v[0]===value)?.[1] ?? value;
 
-export function createHud(canvas: Source, initial: HudViewport, dispatch: Action, loadGuideImage?:GuideImageLoader) {
+export function createHud(canvas: Source, initial: HudViewport, dispatch: Action, loadGuideImage?:GuideImageLoader, iconImage?: HTMLImageElement) {
   const context = canvas.getContext('2d', {willReadFrequently:true});
-  if (!context) throw new Error('微信离屏画布未提供 2D 绘制环境');
+  if (!context) throw new Error('离屏画布未提供 2D 绘制环境');
   const ctx: CanvasRenderingContext2D = context;
   let dirty = true;
-  const paint = new Paint(ctx, () => { dirty = true; });
+  const paint = new Paint(ctx, () => { dirty = true; }, iconImage);
   let view = initial;
   let state: HudState = { ...defaultState };
   const climate = new ClimateSlider(dispatch);
@@ -326,12 +326,15 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
         if(!selected.current) row('trash','删除存档',()=>{back();act('deleteTown',selected.id,false);});
         break;
       case 'transfer':
-        row('share','分享给好友',()=>act('share'));
+        if (!state.codeShareOnly) row('share','分享给好友',()=>act('share'));
         row('postcard','查看小镇明信片',()=>act('postcard'));
-        row('download','复制小镇代码',()=>act('export'));
+        if (state.canSavePostcard) row('download','保存小镇明信片',()=>act('savePostcard'));
+        row('download',state.codeShareOnly?'用代码分享':'复制小镇代码',()=>act('export'));
         row('open','导入小镇代码',()=>act('import'));
         para('把代码发给朋友，对方就能在自己的小镇手册里导入副本。'); break;
       case 'settings':
+        if (state.loginStatus) row('towns','TapTap 登录',()=>act('login',undefined,false),state.loginStatus);
+        if (state.canAddToDesktop) row('island','添加到桌面',()=>act('desktop',undefined,false));
         for(const [id,title,icon] of [['music','背景音乐','music'],['sound','游戏音效','volume'],['rebuild','居民自动重建','mend'],['raiders','海盗自然来访','raid']] as const)
           row(icon,title,()=>act(id,!state[id],false),state[id]?'已开':'已关',state[id]);
         break;

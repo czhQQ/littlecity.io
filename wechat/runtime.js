@@ -1,5 +1,5 @@
 // Small host surface needed by the original Three renderer and audio systems.
-exports.create = function create(wx, screen, host) {
+exports.create = function create(wx, screen, host, platform = 'WeChat') {
   const listeners = new Map()
   const audio = new Set()
   const born = Date.now()
@@ -52,7 +52,7 @@ exports.create = function create(wx, screen, host) {
     viewport, offscreen, performance, audio, wx,
     screen:{width:0,height:0},
     matchMedia: query => ({matches:query.includes('pointer: coarse') || query.includes('hover: none')}),
-    navigator: { userAgent:'WeChat MiniGame', platform:'WeChat', language:'zh-CN',
+    navigator: { userAgent:platform+' MiniGame', platform, language:'zh-CN',
       vibrate: () => { if (wx.vibrateShort) wx.vibrateShort({ type:'light', fail(){} }) } },
     document: { documentElement:{}, createElementNS: (_, tag) => tag === 'img' ? wx.createImage() : offscreen('2d'), createElement: tag => tag === 'img' ? wx.createImage() : offscreen('2d') },
     localStorage: {getItem(key) { const v=wx.getStorageSync(key); return v === '' || v == null ? null : String(v) }, setItem(k,v){wx.setStorageSync(k,String(v))}},

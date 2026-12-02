@@ -1,4 +1,4 @@
-// Test the shipped code and real WebGL output using a local WeChat API adapter.
+// Test shipped mini-game modules with a platform-specific host and real WebGL.
 import { chromium } from 'playwright'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -8,7 +8,11 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { captureHighDpi } from './visual-smoke.mjs'
 
-const root=fileURLToPath(new URL('../',import.meta.url)), out=process.env.LC_QA_PACKAGE || path.join(root,'minigame'), qa=path.join(root,'验收')
+const root=fileURLToPath(new URL('../',import.meta.url))
+const isTapTap=process.argv.includes('--taptap')
+const platform=isTapTap?'TapTap':'微信'
+const out=process.env.LC_QA_PACKAGE || (isTapTap?path.join(root,'taptap-dist','game'):path.join(root,'minigame'))
+const qa=process.env.LC_QA_REPORTS || (isTapTap?path.join(root,'验收','TapTap'):path.join(root,'验收'))
 const visual=process.argv.includes('--baseline')?'baseline':process.argv.includes('--candidate')?'candidate':null
 const controls=process.argv.includes('--controls')
 const branding=process.argv.includes('--branding')
@@ -30,28 +34,37 @@ try {
   page.on('console',e=>{if(e.type()==='error')faults.push(e.text())})
   const modules={}
   for(const name of ['game','runtime','native-compat','city'])modules[name]=await readFile(path.join(out,name+'.js'),'utf8')
-  const boot = Object.entries(modules).map(([k,v])=>'mods["./'+k+'.js"] = function(module,exports,require){\n'+v+'\n};').join('\n')
-  await page.route('http://littlecity.test/**',async route=>{
-    const file=decodeURIComponent(new URL(route.request().url()).pathname.slice(1))
+  const factories = Object.entries(modules).map(([k,v])=>'mods["./'+k+'.js"] = function(module,exports,require){\n'+v+'\n};').join('\n')
+  // The native VM has no browser DOM. Keep these browser objects available only
+  // to the host shim that creates real canvases and delivers input.
+  const boot=isTapTap?'(function(globalThis,window,self,document,navigator,localStorage,fetch,Image){\n'+factories+'\n})(GameGlobal);':factories
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url())
+    if(url.origin!=='http://littlecity.test') {
+      faults.push('Unexpected network request: '+url.href)
+      return route.abort()
+    }
+    const file=decodeURIComponent(url.pathname.slice(1))
     if(!file)return route.fulfill({contentType:'text/html',body:'<meta charset="utf-8"><style>*{margin:0}canvas{display:block;width:100vw;height:100vh}</style>'})
     if(file==='boot.js')return route.fulfill({contentType:'text/javascript',body:'const mods={},cached={};function use(k){if(!cached[k]){const m=cached[k]={exports:{}};mods[k](m,m.exports,use)}return cached[k].exports}\n'+boot+'\nuse("./game.js")'})
     if(file==='favicon.ico')return route.fulfill({status:204,body:''})
     return route.fulfill({body:await readFile(path.join(out,file)),contentType:file.endsWith('webp')?'image/webp':file.endsWith('png')?'image/png':'application/octet-stream'})
   })
-  await page.addInitScript(({device, seeded, controlsTown, atlasIds, titleProbe})=>{
+  await page.addInitScript(({device, seeded, controlsTown, atlasIds, titleProbe, isTapTap})=>{
     const events={}, letters=[],icons=[],log=[],modals=[],prefWrites=[],partialReads=[]
+    const prefix=isTapTap?'littlecity.tap.':'littlecity.wx.'
     let screen, hudCanvas
     let {width,height,dpr}=device
     let virtualTime=0, frameId=0
     const frames=new Map()
-    if(seeded || (controlsTown && !localStorage.getItem('littlecity.wx.active.v1'))) {
+    if(seeded || (controlsTown && !localStorage.getItem(prefix+'active.v1'))) {
       // Start both builds from the same town, weather, calendar, clock and
       // number of simulated frames. GPU shader compilation may take real time.
       const id='visual-fixture'
-      localStorage.setItem('littlecity.wx.town.v1.'+id,JSON.stringify({id,name:'对照小镇',code:seeded||controlsTown,named:true,updated:1}))
-      localStorage.setItem('littlecity.wx.active.v1',JSON.stringify({id}))
+      localStorage.setItem(prefix+'town.v1.'+id,JSON.stringify({id,name:'对照小镇',code:seeded||controlsTown,named:true,updated:1}))
+      localStorage.setItem(prefix+'active.v1',JSON.stringify({id}))
       localStorage.setItem('lc:welcomed','1')
-      localStorage.setItem('littlecity.wx.settings.v1',JSON.stringify({time:'day',season:'summer',weather:'clear',music:false,sound:false}))
+      localStorage.setItem(prefix+'settings.v1',JSON.stringify({time:'day',season:'summer',weather:'clear',music:false,sound:false}))
       if(seeded)Date.now=()=>1800000000000+virtualTime
     }
     const tick=()=>{
@@ -103,32 +116,48 @@ try {
     }
     const emit=(n,v)=>{for(const cb of events[n]||[])cb(v)}
     const tap=(x,y)=>{for(const n of ['TouchStart','TouchEnd'])emit(n,{changedTouches:[{identifier:0,clientX:x,clientY:y}]})}
-    const ev=['TouchStart','TouchEnd','TouchMove','TouchCancel','Show','Hide','WindowResize','ShareAppMessage']
-    const wx={
+    const ev=['TouchStart','TouchEnd','TouchMove','TouchCancel','Show','Hide','WindowResize']
+    const host={
       getWindowInfo:()=>({windowWidth:width,windowHeight:height,screenWidth:width,screenHeight:height,pixelRatio:dpr,safeArea:{top:25,bottom:height-20,left:0,right:width}}),
       getMenuButtonBoundingClientRect:()=>({left:width-100,right:width-12,top:30,bottom:62}),
       createCanvas:()=>{const c=document.createElement('canvas');if(!screen){screen=c;c.width=width;c.height=height;document.body.append(c)}
         c.toTempFilePathSync=()=>{log.push('photo');return c.toDataURL('image/jpeg')};return c},
       createOffscreenCanvas:({width:w,height:h}={})=>{const c=document.createElement('canvas');if(w)c.width=w;if(h)c.height=h;return c},createImage:()=>new Image(),
       getStorageSync:k=>localStorage.getItem(k)||'', setStorageSync:(k,v)=>{
-        if(controlsTown && k==='littlecity.wx.settings.v1')prefWrites.push(v)
+        if(controlsTown && k===prefix+'settings.v1')prefWrites.push(v)
         localStorage.setItem(k,v)
       }, removeStorageSync:k=>localStorage.removeItem(k),getStorageInfoSync:()=>({keys:Object.keys(localStorage)}),
       showLoading:()=>log.push('loading'),hideLoading:()=>log.push('loaded'),
-      showModal:o=>{modals.push(o.title);if(['收到一座小镇','分享这座大城镇'].includes(o.title))o.success?.({confirm:true})},
-      getLaunchOptionsSync:()=>({}),loadSubpackage:o=>{log.push('pack:'+o.name);o.success()},
+      showModal:o=>{modals.push(o.title);if(['收到一座小镇','分享这座大城镇'].includes(o.title))o.success?.({confirm:true})
+        else if(o.editable)o.success?.({confirm:true,content:q.input??o.content})},
+      getLaunchOptionsSync:()=>({}),
       createInnerAudioContext:()=>({paused:true,play(){this.paused=false;log.push('music')},pause(){this.paused=true},onError(){},onEnded(){},destroy(){}}),
       setClipboardData:o=>{q.clip=o.data;o.success()},getClipboardData:o=>o.success({data:q.clip}),
-      shareAppMessage:o=>{q.card=o},showShareMenu(){},previewImage:()=>log.push('postcard'),
+      previewImage:o=>{q.photo=o.current;log.push('postcard');o.success?.({})},
       ...Object.fromEntries(ev.map(n=>['on'+n,cb=>(events[n]??=[]).push(cb)]))
     }
     window.GameGlobal=seeded?{requestAnimationFrame:cb=>{frames.set(++frameId,cb);return frameId},cancelAnimationFrame:id=>frames.delete(id)}:{requestAnimationFrame:cb=>requestAnimationFrame(cb),cancelAnimationFrame:id=>cancelAnimationFrame(id)}
-    window.wx=wx
-    window.q={wx,emit,tap,tick,letters,icons,log,modals,prefWrites,partialReads,get hud(){return hudCanvas},get screen(){return screen},
+    host.getSystemInfoSync=host.getWindowInfo
+    if(isTapTap) {
+      // Exercise the additional-canvas fallback used by native Tap hosts.
+      delete host.createOffscreenCanvas
+      host.showShareboard=o=>{if(!o.templateId)throw Error('Missing share template');q.card={templateId:o.templateId,sceneParam:o.sceneParam};o.success?.({})}
+      host.saveImageToPhotosAlbum=o=>{q.album=o.filePath;log.push('album');o.success?.({})}
+      host.hasHomeScreenWidgetAndPinned=o=>o.success({hasWidget:false,isAdded:false,isPinned:false})
+      host.createHomeScreenWidget=o=>{log.push('widget');o.success?.({})}
+      window.GameGlobal.tap=host
+      window.GameGlobal.GameGlobal=window.GameGlobal
+      window.tap=host
+    } else {
+      Object.assign(host,{loadSubpackage:o=>{log.push('pack:'+o.name);o.success()},shareAppMessage:o=>{q.card=o},
+        showShareMenu(){},onShareAppMessage:cb=>(events.ShareAppMessage??=[]).push(cb)})
+      window.wx=host
+    }
+    window.q={host,prefix,emit,tap,tick,letters,icons,log,modals,prefWrites,partialReads,get hud(){return hudCanvas},get screen(){return screen},
       menuShare(){return events.ShareAppMessage?.at(-1)?.()},
       resize(w,h,ratio){width=w;height=h;dpr=ratio;emit('WindowResize',{windowWidth:w,windowHeight:h})},
       select(label){const word=letters.findLast(v=>v.t===label);if(!word)return false;tap(word.x+2,word.y);return true}}
-  },{device,seeded:visual?fixture.code:null,controlsTown:(controls||branding)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null})
+  },{device,seeded:visual?fixture.code:null,controlsTown:(controls||branding)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null,isTapTap})
   async function open() {
     await page.goto('http://littlecity.test')
     await page.addScriptTag({url:'http://littlecity.test/boot.js'})
@@ -136,6 +165,7 @@ try {
     const errors=await page.evaluate(()=>q.modals.filter(x=>x.includes('未能')||x.includes('中断')))
     assert.deepEqual([errors,faults],[[],[]])
     await page.waitForFunction(()=>q.letters.length>0)
+    if(isTapTap)assert.equal(await page.evaluate(()=>typeof window.wx),'undefined')
   }
   const words=()=>page.evaluate(()=>q.letters.map(w=>w.t))
   async function click(label) {
@@ -147,13 +177,34 @@ try {
   async function tap(x,y) {await page.evaluate(([x,y])=>q.tap(x,y),[x,y]);await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))))}
   const state=()=>page.evaluate(()=>{
     q.emit('Hide');q.emit('Show',{})
-    const active=JSON.parse(localStorage.getItem('littlecity.wx.active.v1')||'{}')
-    return active.id ? [JSON.parse(localStorage.getItem('littlecity.wx.town.v1.'+active.id))] : []
+    const active=JSON.parse(localStorage.getItem(q.prefix+'active.v1')||'{}')
+    return active.id ? [JSON.parse(localStorage.getItem(q.prefix+'town.v1.'+active.id))] : []
   })
-  const shots=async name=>page.screenshot({path:path.join(qa,name+'.png')})
+  const shots=async name=>page.screenshot({path:path.join(qa,name.replace('微信版',platform+'版')+'.png')})
+  const receiveSharedTown=()=>page.evaluate(({code,key})=>q.emit('Show',{scene:1001,query:{[key]:code}}),
+    {code:fixture.code,key:isTapTap?'sceneParam':'town'})
   function checkShareTitle(title,townName) {
     assert.ok(typeof title==='string' && title.includes(gameTitle) && title.includes(townName),'分享标题应同时显示正式游戏名和实际镇名：'+title)
     assert.doesNotMatch(title,/little\s*city/i)
+  }
+  async function checkTapSharing(code) {
+    await page.evaluate(()=>{q.clip='';q.card=null})
+    if((await words()).includes('用代码分享')) {
+      await click('用代码分享')
+      await page.waitForFunction(code=>q.clip===code,code)
+      assert.equal(await page.evaluate(()=>q.card),null)
+      return '复制完整小镇代码分享'
+    }
+    await click('分享给好友')
+    await page.waitForFunction(()=>!!q.card)
+    const share=await page.evaluate(()=>({card:q.card,clip:q.clip}))
+    assert.ok(share.card.templateId)
+    if(code.length<=1200) assert.equal(share.card.sceneParam,code,'分享参数应携带完整小镇代码')
+    else {
+      assert.equal(share.card.sceneParam,undefined)
+      assert.equal(share.clip,code,'大型小镇的完整代码应复制到剪贴板')
+    }
+    return '打开带模板的 TapTap 分享面板'
   }
   async function checkBranding() {
     await open()
@@ -166,7 +217,7 @@ try {
         const brand=heading && q.letters.findLast(w=>w.t===gameTitle && Math.abs(w.x-heading.x)<2 && w.y<heading.y && heading.y-w.y<30)
         if(!brand?.box)return {labels:q.letters.map(w=>w.t)}
         const {left,right,top,bottom}=brand.box
-        const {safeArea,windowWidth,windowHeight}=q.wx.getWindowInfo(),capsule=q.wx.getMenuButtonBoundingClientRect()
+        const {safeArea,windowWidth,windowHeight}=q.host.getWindowInfo(),capsule=q.host.getMenuButtonBoundingClientRect()
         const sx=q.hud.width/windowWidth,sy=q.hud.height/windowHeight
         const x=Math.floor(left*sx),y=Math.floor(top*sy),w=Math.max(1,Math.ceil(right*sx)-x),h=Math.max(1,Math.ceil(bottom*sy)-y)
         const rgba=q.hud.getContext('2d').getImageData(x,y,w,h).data
@@ -192,7 +243,7 @@ try {
         await page.setViewportSize({width,height:568})
         await page.evaluate(()=>q.resize(320,568,1))
         await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.innerWidth===320)
-        await page.evaluate(code=>q.emit('Show',{query:{town:code}}),fixture.code)
+        await receiveSharedTown()
         await page.waitForFunction(initial=>!q.letters.some(w=>w.t===initial) && q.letters.some(w=>w.t==='建造'),initialName)
       }
       const town=(await state())[0].name
@@ -214,6 +265,10 @@ try {
       await click(town)
       await click('分享迁移')
       await assertVisible(width+' 分享面板','分享与迁移')
+      if(isTapTap) {
+        shares.push({width,town,mode:await checkTapSharing((await state())[0].code)})
+        continue
+      }
       await page.evaluate(()=>{q.card=null})
       await click('分享给好友')
       await page.waitForFunction(()=>!!q.card)
@@ -234,7 +289,7 @@ try {
       {key:'weather',name:'天气',ids:['auto','clear','cloudy','wind','fog','rain','storm','snow'],initial:'clear',target:'rain'},
     ]
     const [time,season,weather]=modes
-    const prefs=()=>page.evaluate(()=>JSON.parse(q.wx.getStorageSync('littlecity.wx.settings.v1')))
+    const prefs=()=>page.evaluate(()=>JSON.parse(q.host.getStorageSync(q.prefix+'settings.v1')))
     const writes=()=>page.evaluate(()=>q.prefWrites.length)
     const paint=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
     const button=key=>page.evaluate(key=>q.icons.find(v=>v.id?.startsWith(key+'-')),key)
@@ -283,7 +338,7 @@ try {
     async function thumb(y) {
       // Find the original yellow knob in the real transparent HUD, in logical pixels.
       return page.evaluate(y=>{
-        const c=q.hud, d=c.width/q.wx.getWindowInfo().windowWidth
+        const c=q.hud, d=c.width/q.host.getWindowInfo().windowWidth
         const row=c.getContext('2d').getImageData(1,Math.round(y*d),c.width-1,1).data
         const xs=[]
         for(let i=0;i<row.length;i+=4)if(row[i]===255 && row[i+1]===217 && row[i+2]===110 && row[i+3]===255)xs.push(i/4+1)
@@ -300,7 +355,7 @@ try {
     async function mainButtons(expected) {
       const {icons,header,menu,w,h}=await page.evaluate(()=>({
         icons:q.icons.filter(i=>/^(time|season|weather)-/.test(i.id)),header:q.letters.map(v=>v.t),
-        menu:q.wx.getMenuButtonBoundingClientRect(),w:q.wx.getWindowInfo().windowWidth,h:q.wx.getWindowInfo().windowHeight
+        menu:q.host.getMenuButtonBoundingClientRect(),w:q.host.getWindowInfo().windowWidth,h:q.host.getWindowInfo().windowHeight
       }))
       assert.deepEqual(icons.map(v=>v.id),modes.map(m=>m.key+'-'+expected[m.key]))
       for(const [i,m] of modes.entries()) {
@@ -418,7 +473,7 @@ try {
     await touch('Move',storm)
     assert.equal((await live()).weather,'storm')
     await touch('Cancel',storm)
-    assert.ok(await closed(),'微信系统触摸取消应收起弹层')
+    assert.ok(await closed(),'系统触摸取消应收起弹层')
     assert.equal((await live()).weather,'auto')
     assert.equal((await live()).kind,beforeWeather.kind,'取消后恢复预览前的自然天气')
     assert.equal(await writes(),beforeCancel,'取消不保存')
@@ -472,9 +527,9 @@ try {
   } else {
   await open()
   // Start with one fixed historical town and prove that the onShow share callback can import it.
-  await page.evaluate(code=>q.emit('Show',{query:{town:code}}),fixture.code)
+  await receiveSharedTown()
   await page.waitForFunction(()=>q.letters.some(w=>w.t==='导入的小镇'),null,{timeout:45000})
-  steps.push('启动、微信分享参数导入旧版小镇')
+  steps.push('启动、'+platform+'分享参数导入旧版小镇')
   const original=await state()
   assert.ok(original.length)
   await click('房屋')
@@ -493,13 +548,37 @@ try {
   assert.equal((await state())[0].code,placed)
   steps.push('关闭重开恢复最后编辑')
   await shots('微信版-建造画面')
-  await click('导入的小镇');await click('分享迁移');await click('复制小镇代码')
-  assert.equal(await page.evaluate(()=>q.clip),placed)
-  await click('导入的小镇');await click('分享迁移');await click('分享给好友')
-  await page.waitForFunction(()=>!!q.card)
-  checkShareTitle(await page.evaluate(()=>q.card.title),original[0].name)
-  assert.ok(await page.evaluate(()=>q.card.imageUrl.startsWith('data:image/jpeg')))
-  steps.push('复制完整存档、生成明信片并构造微信分享卡片')
+  await click('导入的小镇');await click('分享迁移')
+  if(!isTapTap || (await words()).includes('复制小镇代码')) {
+    await click('复制小镇代码')
+    assert.equal(await page.evaluate(()=>q.clip),placed)
+    await click('导入的小镇');await click('分享迁移')
+  }
+  if(isTapTap) {
+    steps.push(await checkTapSharing(placed))
+    await click('导入的小镇');await click('分享迁移');await click('查看小镇明信片')
+    await page.waitForFunction(()=>q.log.includes('postcard'))
+    assert.ok(await page.evaluate(()=>q.photo.startsWith('data:image/jpeg')))
+    await click('导入的小镇');await click('分享迁移');await click('保存小镇明信片')
+    await page.waitForFunction(()=>q.log.includes('album'))
+    assert.ok(await page.evaluate(()=>q.album.startsWith('data:image/jpeg')))
+    steps.push('生成当前小镇的明信片、预览并调用原生相册保存')
+    await click('导入的小镇');await click('小镇设置');await click('添加到桌面')
+    await page.waitForFunction(()=>q.log.includes('widget'))
+    steps.push('从小镇设置唤起原生桌面小组件请求')
+    await open()
+    await page.evaluate(code=>{q.clip=code},fixture.code)
+    await click('导入的小镇');await click('分享迁移');await click('导入小镇代码')
+    await page.waitForFunction(()=>q.modals.includes('导入小镇代码'))
+    assert.equal((await state())[0].code,original[0].code)
+    steps.push('手动导入剪贴板小镇代码')
+  } else {
+    await click('分享给好友')
+    await page.waitForFunction(()=>!!q.card)
+    checkShareTitle(await page.evaluate(()=>q.card.title),original[0].name)
+    assert.ok(await page.evaluate(()=>q.card.imageUrl.startsWith('data:image/jpeg')))
+    steps.push('复制完整存档、生成明信片并构造微信分享卡片')
+  }
   await click('飞行')
   await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.__lc.view.getEyeCamera()!==null)
   await click('回到全岛')
@@ -508,8 +587,10 @@ try {
   await shots('微信版-发现图鉴')
   steps.push('游戏内中文图鉴')
   assert.deepEqual(faults,[])
-  assert.deepEqual(await page.evaluate(()=>q.modals.filter(s=>s!=='分享这座大城镇')),[])
-  const result={type:'本地微信接口适配器 + Chromium WebGL 2',steps,fixture:fixture.name,faults}
+  const expectedModals=isTapTap?['分享这座大城镇','导入小镇代码']:['分享这座大城镇']
+  assert.deepEqual(await page.evaluate(expected=>q.modals.filter(s=>!expected.includes(s)),expectedModals),[])
+  const result={type:'本地'+platform+'接口适配器 + Chromium WebGL 2',steps,fixture:fixture.name,
+    citySha256:createHash('sha256').update(modules.city).digest('hex'),faults}
   await writeFile(path.join(qa,'整包回归.json'),JSON.stringify(result,null,2)+'\n')
   console.log(JSON.stringify(result,null,2))
   }

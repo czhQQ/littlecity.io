@@ -64,7 +64,7 @@ function importRules(dir) {
 }
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'xhs-dist/**', 'minigame/**', '验收/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
+  { ignores: ['dist/**', 'xhs-dist/**', 'minigame/**', 'taptap-dist/**', '验收/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -112,20 +112,29 @@ export default tseslint.config(
     },
   },
   {
-    // The native runtime and package entry are CommonJS modules loaded by WeChat.
-    files: ['wechat/*.js'],
+    // Both native hosts load their entry points as CommonJS.
+    files: ['wechat/*.js', 'taptap/*.js'],
     languageOptions: {
       sourceType: 'commonjs',
       globals: { console: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly' },
     },
   },
   {
-    files: ['wechat/game.js'],
-    languageOptions: { globals: { GameGlobal: 'readonly', wx: 'readonly' } },
+    files: ['wechat/game.js', 'taptap/game.js'],
+    languageOptions: { globals: { GameGlobal: 'readonly' } },
     rules: {
       '@typescript-eslint/no-require-imports': ['error', { allow: ['^\\./(?:runtime|city)\\.js$'] }],
       '@typescript-eslint/no-unused-expressions': ['error', { allowShortCircuit: true }],
     },
+  },
+  { files: ['wechat/game.js'], languageOptions: { globals: { wx: 'readonly' } } },
+  { files: ['taptap/game.js'], languageOptions: { globals: { tap: 'readonly' } } },
+  {
+    files: ['server/*.mjs'],
+    languageOptions: { globals: {
+      process: 'readonly', console: 'readonly', Buffer: 'readonly', fetch: 'readonly', Response: 'readonly',
+      URL: 'readonly', URLSearchParams: 'readonly', AbortSignal: 'readonly', queueMicrotask: 'readonly', setTimeout: 'readonly',
+    } },
   },
   {
     // Missing local config or an unavailable optional device API falls back to the next source.

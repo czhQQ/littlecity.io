@@ -1,5 +1,6 @@
 import type { World } from '@/core/world';
 import { decodeTown, encodeTown } from '@/world/save';
+import { savePrefix } from './target';
 
 export interface StorageApi {
   getStorageSync(key: string): unknown;
@@ -16,8 +17,8 @@ interface TownRow {
   named: boolean;
 }
 
-const ACTIVE = 'littlecity.wx.active.v1';
-const ROW = 'littlecity.wx.town.v1.';
+const ACTIVE = savePrefix + 'active.v1';
+const ROW = savePrefix + 'town.v1.';
 
 /** Each town has its own WeChat storage entry. Switching towns commits its new
  * entry before changing the active pointer, so a failed switch leaves both copies. */
@@ -62,11 +63,11 @@ export function createTownShelf(wx: StorageApi, notice: (message: string) => voi
     }
   } catch {
     writable = false;
-    notice('微信存档暂时无法读取，本次进度可用小镇代码带走。');
+    notice('本机存档暂时无法读取，本次进度可用小镇代码带走。');
   }
 
   const put = (row: TownRow) => {
-    if (!writable) throw new Error('微信存档暂时无法写入');
+    if (!writable) throw new Error('本机存档暂时无法写入');
     wx.setStorageSync(ROW + row.id, JSON.stringify(row));
     rows.set(row.id, row);
   };

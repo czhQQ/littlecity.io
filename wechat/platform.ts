@@ -1,8 +1,12 @@
 import type { Model } from './model'
 import { GAME_TITLE } from './game-title'
+import { isTapTap } from './target'
+import { hasShareboard, shareTown } from '../taptap/platform'
 
 /** Keep asset packs optional. Simultaneous requests share one load; failures can be retried. */
 export function createPacks(wx: any) {
+  // On Tap the guide and music live in the main package at the same relative paths.
+  if (isTapTap) return (_name: string) => Promise.resolve()
   const loads = new Map<string, Promise<void>>()
   return function load(name: string) {
     const known = loads.get(name)
@@ -45,7 +49,7 @@ export function createMusicPlayer(wx: any, load: (name:string)=>Promise<void>, n
         })
         context.onError(() => { context.destroy(); context=undefined; touched=false; notice('音乐暂时无法播放，下一次触摸时会重试。') })
         next()
-      } catch { touched=false; notice('音乐分包暂时无法加载，可继续建造。') }
+      } catch { touched=false; notice('音乐暂时无法加载，可继续建造。') }
       finally { waiting=false }
     }
     if (context && enabled && visible && touched && context.paused !== false) context.play()
@@ -59,7 +63,10 @@ export function createMusicPlayer(wx: any, load: (name:string)=>Promise<void>, n
 
 export function createSharing(wx:any, model:Model, photo:(card:boolean)=>string, notice:(s:string)=>void) {
   const modal = (o: Record<string,unknown>) => new Promise<any>(resolve => wx.showModal({...o,success:resolve,fail:()=>resolve({cancel:true})}))
-  const copy = (data:string) => new Promise<boolean>(resolve => wx.setClipboardData({data,success:()=>resolve(true),fail:()=>resolve(false)}))
+  const copy = (data:string) => new Promise<boolean>(resolve => {
+    if (!wx.setClipboardData) { resolve(false); return }
+    wx.setClipboardData({data,success:()=>resolve(true),fail:()=>resolve(false)})
+  }).catch(()=>false)
   function card(imageUrl?:string) {
     const code=model.exportCode()
     // Short links travel as launch data. Larger towns can still travel intact via the clipboard.
@@ -74,18 +81,27 @@ export function createSharing(wx:any, model:Model, photo:(card:boolean)=>string,
     const reply=await modal({title:'收到一座小镇',content:'要打开朋友分享的小镇吗？你正在建造的小镇会先保存。',confirmText:'打开小镇'})
     if(reply.confirm) notice(model.importCode(code) ?? '已打开朋友的小镇')
   }
-  wx.showShareMenu?.({menus:['shareAppMessage']})
-  wx.onShareAppMessage?.(()=>card())
+  if (!isTapTap) {
+    wx.showShareMenu?.({menus:['shareAppMessage']})
+    wx.onShareAppMessage?.(()=>card())
+  }
   return {
-    modal, receive,
-    async exportTown(){notice(await copy(model.exportCode())?'小镇代码已复制，可发送给朋友。':'复制失败，请检查微信剪贴板权限。')},
+    modal, receive, codeShareOnly:isTapTap && !hasShareboard(wx),
+    async exportTown(){notice(await copy(model.exportCode())?'小镇代码已复制，可发送给朋友。':'复制失败，请检查剪贴板权限。')},
     async importTown(){
       // Read the clipboard only after a deliberate import gesture.
-      const res = await new Promise<string>(resolve => wx.getClipboardData({success:(r:any)=>resolve(r.data||''),fail:()=>resolve('')}))
+      const res = wx.getClipboardData ? await new Promise<string>(resolve => wx.getClipboardData({success:(r:any)=>resolve(r.data||''),fail:()=>resolve('')})).catch(()=>'') : ''
       const confirm=await modal({title:'导入小镇代码',editable:true,placeholderText:'粘贴完整的小镇代码或原版分享链接',content:res,confirmText:'导入'})
-      if(confirm.confirm) notice(model.importCode(confirm.content || res) ?? '已导入并保存小镇')
+      if(confirm.confirm) notice(model.importCode(confirm.content ?? res) ?? '已导入并保存小镇')
     },
     async share(){
+      if (isTapTap) {
+        await shareTown(wx, model.exportCode(), copy, async () => {
+          const reply = await modal({title:'分享这座大城镇',content:'这座小镇需要另附完整代码。先复制代码，再通过分享面板邀请朋友。',confirmText:'继续分享'})
+          return Boolean(reply.confirm)
+        }, notice)
+        return
+      }
       let image:string|undefined
       try { image=photo(true) } catch { /* The packaged cover remains available. */ }
       const message=card(image)
@@ -96,9 +112,13 @@ export function createSharing(wx:any, model:Model, photo:(card:boolean)=>string,
       }
       wx.shareAppMessage(message)
     },
-    async postcard(){
+    async postcard(save=false){
       let path:string
       try { path=photo(false) } catch { notice('明信片生成失败，请再试一次。'); return }
+      if (save && isTapTap) {
+        wx.saveImageToPhotosAlbum({filePath:path,success:()=>notice('小镇明信片已保存到相册。'),fail:()=>notice('保存失败，请检查相册权限。')})
+        return
+      }
       wx.previewImage({current:path,urls:[path],fail:()=>notice('图片预览未能打开。')})
     }
   }

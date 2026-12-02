@@ -9,6 +9,9 @@ import { createStatsWatch } from '@/ui/stats/watch'
 import { isLandTool, type ItemId } from '@/ui/pieces'
 import { setSoundStorage } from '@/life/sound/volume'
 import { t } from '@/i18n'
+import { addToDesktop } from '../taptap/platform'
+import { isTapTap } from './target'
+import { createTapSession } from '../taptap/session'
 
 export function start(wx:any, screen:any, env:any) {
   let size=env.viewport()
@@ -27,7 +30,7 @@ export function start(wx:any, screen:any, env:any) {
       image.src='guide/'+id+'.webp'
     },()=>cb(null))
   }
-  const hud=createHud(surface,hudViewport(),(name,value)=>{void action(name,value).catch(e=>{console.error(e);hud.toast('这个操作暂时未完成，请重试。')})},guideImage)
+  const hud=createHud(surface,hudViewport(),(name,value)=>{void action(name,value).catch(e=>{console.error(e);hud.toast('这个操作暂时未完成，请重试。')})},guideImage,wx.createImage())
   const music=createMusicPlayer(wx,load,hud.toast)
   let needsSync=true
   let started=false
@@ -65,6 +68,13 @@ export function start(wx:any, screen:any, env:any) {
       return screen.toTempFilePathSync({x:Math.floor((w-cw)/2),y:Math.floor((h-ch)/2),width:cw,height:ch,fileType:'jpg',quality:.94})
     } finally {render.overlay(surface,false)}
   },hud.toast)
+  const session=isTapTap && createTapSession(wx,import.meta.env.VITE_TAPTAP_AUTH_ORIGIN,status=>hud.setState({loginStatus:status}))
+  if (session) hud.setState({loginStatus:'未登录'})
+  if (isTapTap) hud.setState({
+    codeShareOnly:share.codeShareOnly,
+    canAddToDesktop:typeof wx.createHomeScreenWidget === 'function',
+    canSavePostcard:typeof wx.saveImageToPhotosAlbum === 'function',
+  })
   async function towns(){ hud.setState({towns:await model.towns(),townName:model.townName}) }
   async function action(name:string,value?:string|number|boolean) {
     model.dismissWelcome()
@@ -112,6 +122,17 @@ export function start(wx:any, screen:any, env:any) {
       case 'import':await share.importTown();break
       case 'share':await share.share();break
       case 'postcard':await share.postcard();break
+      case 'savePostcard':await share.postcard(true);break
+      case 'desktop':if(isTapTap)await addToDesktop(wx,hud.toast);break
+      case 'login':
+        if (session) {
+          if (!session.hasToken) {
+            const consent=await share.modal({title:'TapTap 登录',content:'将一次性登录凭证发送到本游戏的登录服务，以验证 TapTap 身份。小镇进度保存在本机。',confirmText:'同意登录'})
+            if (!consent.confirm) break
+          }
+          await session.login()
+        }
+        break
       case 'music':case 'sound':case 'raiders':case 'rebuild':
         if(settings[name]!==value && model.setSetting(name,value as boolean)){
           if(name==='sound')env.dispatchEvent({type:'lc:sound',detail:settings.sound})
@@ -182,8 +203,10 @@ export function start(wx:any, screen:any, env:any) {
     updateViewport()
     visible=true;previous=0;music.visible(true)
     if(settings.sound)for(const ctx of env.audio)if(ctx.state==='suspended')ctx.resume?.()
-    schedule();void share.receive(opts?.query?.town)
+    schedule();void share.receive(isTapTap ? opts?.query?.sceneParam : opts?.query?.town)
+    if (session) void session.inspect()
   })
   schedule()
-  void share.receive(wx.getLaunchOptionsSync?.()?.query?.town)
+  const launchQuery=wx.getLaunchOptionsSync?.()?.query
+  void share.receive(isTapTap ? launchQuery?.sceneParam : launchQuery?.town)
 }

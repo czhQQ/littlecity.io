@@ -5,12 +5,10 @@ export interface Rect { x: number; y: number; w: number; h: number }
 export const inside = (r: Rect, x: number, y: number) => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 export const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 const icons = new Map(iconIds.map((id, index) => [id, index]));
-declare const wx: {createImage?: () => HTMLImageElement};
 
 export class Paint {
   private atlas?: HTMLImageElement;
-  constructor(readonly ctx: CanvasRenderingContext2D, changed: () => void) {
-    const source = typeof wx !== 'undefined' && wx.createImage ? wx.createImage() : typeof Image === 'function' ? new Image() : null;
+  constructor(readonly ctx: CanvasRenderingContext2D, changed: () => void, source?: HTMLImageElement) {
     if (source) {
       source.onload = () => { this.atlas = source; changed(); };
       source.src = 'hud-icons.png';

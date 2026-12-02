@@ -16,6 +16,8 @@ export interface HudViewport {
 export interface HudTown { id: string; name: string; current?: boolean }
 export interface HudGuide { id: string; name: string; how: string; group: string; found: boolean; present?: boolean; when?: string; buildable?: boolean }
 export interface HudState {
+  loginStatus?: string;
+  codeShareOnly?: boolean; canAddToDesktop?: boolean; canSavePostcard?: boolean;
   item: string; swatch: number | 'auto'; style: number; length: number;
   canUndo: boolean; canRedo: boolean; flying: boolean;
   townName: string; towns: readonly HudTown[]; guide: readonly HudGuide[];

@@ -1,8 +1,42 @@
 # little city
 
-## 小小城手记 · 微信小游戏 1.0.0
+## 小小城手记 · TapTap 小游戏 1.0.0
 
-本分支收录《小小城手记》微信版源码。游戏基于 Derek Yao 与贡献者的 Little City（MIT）开发，微信入口在 [wechat/main.ts](wechat/main.ts)，原生启动文件在 [wechat/game.js](wechat/game.js)。微信适配包括触摸建造与飞行、时间季节天气滑条、本机存档、图鉴和分享。城镇逻辑和渲染代码位于 [src](src)，随包图鉴和音乐位于 [public](public)。
+`taptap` 分支基于微信小游戏 1.0.0。原生入口在 `taptap/game.js`，建造、飞行和环境模拟复用原版 Three.js 渲染器。游戏为中文竖屏，音乐和图鉴随包提供。小镇和偏好保存在本机，可通过「小镇手册 → 分享迁移」复制小镇代码，或导入另一台设备上的小镇。
+
+### 构建和试玩
+
+使用 Node.js 22.12+ 和 Python 3，从仓库根目录构建并测试。
+
+```sh
+npm ci
+npm run pack:taptap
+npm run test:taptap
+```
+
+`taptap-dist/game.zip` 是小游戏包，`taptap-dist/game/` 是可导入官方调试器的工程。打包脚本首次运行会下载指定版本的 TapTap 官方打包工具，校验其 SHA-256，后续复用缓存。每次打包会逐文件校验 ZIP。可用 `TAPTAP_PYTHON` 指定 Python 3 路径。`npm run build:taptap` 可单独生成调试工程。
+
+本地回归在 Chromium WebGL 2 中加载构建后的原生入口，使用 `tap` 接口替身。`CHROME_PATH` 可指向已安装的 Chrome 或 Edge。`npm run test:taptap -- --controls` 可单独验证时间、季节和天气滑条。
+
+真机调试时，用 VS Code 打开 `taptap-dist/game/`，启动 TapTap MiniGame Debugger，填写后台的小游戏 ID，再由有测试权限的 TapTap 账号在同一局域网扫码。渲染使用 WebGL 2，TapTap 在 iOS 上要求系统版本至少为 15.0。[真机调试](https://developer.taptap.cn/minigameapidoc/dev/dev-support/debugging/) · [WebGL 2 支持范围](https://developer.taptap.cn/minigameapidoc/dev/tutorial/performance/runtime/webGL-rendering/)
+
+### TapTap 平台配置
+
+- `TAPTAP_APP_ID` 可在构建时写入调试工程。使用开发者中心「小游戏基本信息」中的小游戏 ID。
+- 分享默认复制完整小镇代码。已有审核通过的卡片模板时，在构建前设置 `TAPTAP_SHARE_TEMPLATE` 为模板 ID，即可打开 TapTap 分享面板。小镇代码较短时随卡片传递，较长时先复制完整存档。[官方分享说明](https://developer.taptap.cn/minigameapidoc/dev/tutorial/open-capabilities/share/)
+- 包内的 `licenses.json` 收录 Little City 和 Three.js 的许可证。
+
+### 为正式版本启用登录
+
+默认构建可直接建造和保存小镇。正式送审前需用实际小游戏账号验证 TapTap 登录。分支内的 `server/taptap-auth.mjs` 提供国内版换码服务，只使用 Node 标准库。[官方审核规范](https://developer.taptap.cn/minigameapidoc/tap-operation/operation-standards/review-standards/) · [官方换码接口](https://developer.taptap.cn/minigameapidoc/dev/server/login/code2Session/)
+
+1. 在服务器设置 `TAPTAP_APP_ID`、`TAPTAP_APP_SECRET` 和独立的随机签名密钥 `TAPTAP_SESSION_SECRET`（至少 32 字节），然后运行 `node server/taptap-auth.mjs`。默认监听 `127.0.0.1:8787`，端口可用 `PORT` 指定。
+2. 通过 HTTPS 反向代理将 `/v1/taptap/login` 和 `/v1/taptap/session` 转发给该服务，在 TapTap 后台将此域名加入合法请求域名。
+3. 构建前设置 `TAPTAP_AUTH_ORIGIN` 为上述 HTTPS 源地址，再运行 `npm run pack:taptap`。在真机的「小镇设置」中点「TapTap 登录」，确认后才会发送一次性凭证。客户端将短时会话保存在内存，小镇存档仍保存在设备。服务端密钥仅配置在服务端。
+
+## 微信小游戏基线
+
+微信版基于 Derek Yao 与贡献者的 Little City（MIT）开发，入口在 [wechat/main.ts](wechat/main.ts)，原生启动文件在 [wechat/game.js](wechat/game.js)。微信适配包括触摸建造与飞行、时间季节天气滑条、本机存档、图鉴和分享。城镇逻辑和渲染代码位于 [src](src)，随包图鉴和音乐位于 [public](public)。
 
 在仓库根目录使用 Node.js 22.12 或更高版本运行以下命令。
 

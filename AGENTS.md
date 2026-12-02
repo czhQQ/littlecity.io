@@ -1,4 +1,8 @@
-# 小红书小游戏 · Little City
+# TapTap 小游戏 · Little City
+
+`taptap` 分支从微信小游戏 1.0.0 移植。TapTap 原生入口和配置在 `taptap/`，与微信共用的游戏源码在 `wechat/` 和 `src/`。平台接口或界面变更须检查相应目标的构建。运行 `npm run pack:taptap` 生成 `taptap-dist/game.zip`，运行 `npm run test:taptap` 验证竖屏交互和存档。
+
+## 小红书小游戏
 
 在 `czhQQ/littlecity.io` 的 `xhs` 分支维护免费中文版 Builder Hub 小工具。`main` 跟踪上游，合入上游更新和维护小红书版本都在 `xhs` 分支进行。版权声明和 MIT 许可随包存放在 `licenses.json`，游戏界面只展示游戏内容和操作说明。
 

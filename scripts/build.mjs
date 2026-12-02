@@ -1,10 +1,20 @@
 import { build, normalizePath } from 'vite'
+import { execFileSync } from 'node:child_process'
 import { cp, mkdir, readFile, readdir, writeFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const out = path.join(root,'minigame')
+const tapTarget = process.argv.includes('--taptap')
+const platform = tapTarget ? 'taptap' : 'wechat'
+const out = tapTarget ? path.join(root,'taptap-dist','game') : path.join(root,'minigame')
+const authOrigin = tapTarget ? (process.env.TAPTAP_AUTH_ORIGIN || '').trim() : ''
+if (authOrigin) {
+  const url = new URL(authOrigin)
+  if (url.protocol !== 'https:' || (authOrigin !== url.origin && authOrigin !== url.origin + '/')) {
+    throw new Error('TAPTAP_AUTH_ORIGIN 须为 HTTPS 域名，可包含端口。')
+  }
+}
 const from = (...parts) => path.join(root,...parts)
 const chineseTable=normalizePath(from('src','i18n','locales','zh.json'))
 await mkdir(out,{recursive:true})
@@ -18,26 +28,38 @@ await build({
     load(id){ return id===chineseTable ? readFile(from('wechat','zh.json'),'utf8') : null }
   }],
   resolve:{alias:{'@':from('src')}},
-  define:{'import.meta.env.VITE_XHS':JSON.stringify('1')},
+  define:{
+    'import.meta.env.VITE_XHS': JSON.stringify('1'),
+    'import.meta.env.VITE_TAPTAP': JSON.stringify(tapTarget ? '1' : ''),
+    'import.meta.env.VITE_TAPTAP_SHARE_TEMPLATE': JSON.stringify(tapTarget ? process.env.TAPTAP_SHARE_TEMPLATE || '' : ''),
+    'import.meta.env.VITE_TAPTAP_AUTH_ORIGIN': JSON.stringify(authOrigin.replace(/\/$/, '')),
+  },
   build:{
-    target:'es2019', outDir:out, emptyOutDir:false, minify:'oxc', reportCompressedSize:false,
+    target:'es2019', outDir:out, emptyOutDir:tapTarget, minify:'oxc', reportCompressedSize:false,
     lib:{entry:from('wechat','main.ts'), formats:['cjs'], fileName:()=>'city.js'},
     rolldownOptions:{output:{codeSplitting:false,banner:"const {WeakRef,FinalizationRegistry,Intl}=require('./native-compat.js');"+scope}}
   }
 })
-for(const file of ['game.js','game.json','runtime.js','native-compat.js','hud-icons.png']){
+for(const file of ['runtime.js','native-compat.js','hud-icons.png']){
   await cp(from('wechat',file),path.join(out,file))
 }
-const config=JSON.parse(await readFile(from('wechat','project.config.json'),'utf8'))
+for(const file of ['game.js','game.json']){
+  await cp(from(platform,file),path.join(out,file))
+}
+const config=JSON.parse(await readFile(from(platform,'project.config.json'),'utf8'))
 const configPath=path.join(out,'project.config.json')
-let existing={}
-try { existing=JSON.parse(await readFile(configPath,'utf8')) } catch {}
-const appid=process.env.WECHAT_APPID || existing.appid || config.appid
-if(appid!=='touristappid' && !/^wx[a-f0-9]{16}$/i.test(appid)) throw Error('小游戏 AppID 格式有误')
-await writeFile(configPath,JSON.stringify({...config,appid},null,2)+'\n')
+if (tapTarget) {
+  if (process.env.TAPTAP_APP_ID) config.appid=process.env.TAPTAP_APP_ID
+} else {
+  let existing={}
+  try { existing=JSON.parse(await readFile(configPath,'utf8')) } catch {}
+  config.appid=process.env.WECHAT_APPID || existing.appid || config.appid
+  if(config.appid!=='touristappid' && !/^wx[a-f0-9]{16}$/i.test(config.appid)) throw Error('微信小游戏 AppID 格式有误')
+}
+await writeFile(configPath,JSON.stringify(config,null,2)+'\n')
 for(const dir of ['guide','music']){
   await cp(from('public',dir),path.join(out,dir),{recursive:true})
-  await writeFile(path.join(out,dir,'game.js'),'// Packaged Little City '+dir+' resources.\n')
+  if(!tapTarget) await writeFile(path.join(out,dir,'game.js'),'// Packaged Little City '+dir+' resources.\n')
 }
 await cp(from('public','og.jpg'),path.join(out,'share.jpg'))
 const licences = {}
@@ -56,4 +78,8 @@ async function bytes(dir) {
 const total=await bytes(out), music=await bytes(path.join(out,'music')), guide=await bytes(path.join(out,'guide'))
 const main=total-music-guide
 console.log({main,music,guide,total})
-if(main>4*1024*1024 || total>30*1024*1024) throw Error('微信代码包超出大小限制')
+if(!tapTarget && (main>4*1024*1024 || total>30*1024*1024)) throw Error('微信代码包超出大小限制')
+if (tapTarget && process.argv.includes('--pack')) {
+  const python = process.env.TAPTAP_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+  execFileSync(python, ['-B', from('scripts','pack-taptap.py')], {cwd:root, stdio:'inherit'})
+}
