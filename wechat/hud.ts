@@ -34,6 +34,7 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
   let selectedTown = '', selectedEntry = '', selectedGroup = '', growPlace = 'here';
   let filter: 'all'|'found'|'present' = 'all';
   let hits: Hit[] = [], clipHit: Rect | null = null;
+  let privacyButton: Rect | undefined;
   let active: {hit: Hit; x:number; y:number; startOffset:number; moved:boolean} | null = null;
   // eslint-disable-next-line prefer-const -- Preserve declaration order for the verified 1.0.0 bundle.
   let notice = '', noticeUntil = 0, hintUntil = Date.now()+9000, showHint = true;
@@ -177,6 +178,14 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     smallButton({x:dockX,y:rowY,w:38,h:37},'undo','',()=>act('undo'),state.canUndo);
     smallButton({x:dockX+44,y:rowY,w:38,h:37},'redo','',()=>act('redo'),state.canRedo);
     const wide = dockW>333, flyW = wide?67:39;
+    // Keep the 40px touch target between undo/redo and the camera tools.
+    // Very narrow safe areas get their own row and the hint moves with it.
+    const space = dockW-flyW-88-82;
+    if (state.showPrivacy && !page() && !climate.mode) {
+      privacyButton = space>=72
+        ? {x:dockX+82+(space-64)/2,y:rowY-2,w:64,h:40}
+        : {x:dockX,y:rowY-46,w:64,h:40};
+    }
     smallButton({x:dockX+dockW-flyW,y:rowY,w:flyW,h:37},'wings',wide?'飞行':'',()=>act('fly'));
     smallButton({x:dockX+dockW-flyW-44,y:rowY,w:38,h:37},'island','',()=>act('fit'));
     smallButton({x:dockX+dockW-flyW-88,y:rowY,w:38,h:37},'guide','',()=>open('guide'));
@@ -222,7 +231,7 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
     hit(tune,()=>open('tools'));
     if(showHint && !page() && !notice && !state.busy) {
       const text='点岛面建造，拖动旋转，双指缩放';
-      const y=rowY-32;
+      const y=Math.min(rowY,privacyButton?.y ?? rowY)-32;
       paint.box({x:(left+right)/2-109,y,w:218,h:25},'rgba(255,250,240,.95)','#998c76',12);
       paint.text(text,(left+right)/2,y+12,12,ink,'center');
     }
@@ -333,6 +342,7 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
         row('open','导入小镇代码',()=>act('import'));
         para('把代码发给朋友，对方就能在自己的小镇手册里导入副本。'); break;
       case 'settings':
+        if (state.showPrivacy) row('guide','隐私政策',()=>act('privacy',undefined,false));
         if (state.loginStatus) row('towns','TapTap 登录',()=>act('login',undefined,false),state.loginStatus);
         if (state.canAddToDesktop) row('island','添加到桌面',()=>act('desktop',undefined,false));
         for(const [id,title,icon] of [['music','背景音乐','music'],['sound','游戏音效','volume'],['rebuild','居民自动重建','mend'],['raiders','海盗自然来访','raid']] as const)
@@ -418,7 +428,7 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
       const r=climate.box, x=Math.max(0,Math.floor((r.x-2)*scaleX)), y=Math.max(0,Math.floor((r.y-2)*scaleY));
       return {x,y,w:Math.min(canvas.width,Math.ceil((r.x+r.w+4)*scaleX))-x,h:Math.min(canvas.height,Math.ceil((r.y+r.h+6)*scaleY))-y};
     }
-    dirty=false; hits=[]; clipHit=null;
+    dirty=false; hits=[]; clipHit=null; privacyButton=undefined;
     ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,canvas.width,canvas.height);
     ctx.setTransform(scaleX,0,0,scaleY,0,0);
     const safe=view.safeArea, left=Math.max(0,safe?.left ?? 0)+8, right=Math.min(view.width,safe?.right || view.width)-8;
@@ -437,6 +447,14 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
       paint.box({x,y,w,h},'#40392f','#f2e7d3',12);
       lines.forEach((s,i)=>paint.text(s,x+w/2,y+18+i*21,14,paper,'center'));
       if(state.busy && state.canSkip) smallButton({x:(left+right)/2-51,y:y+h+8,w:102,h:40},'grow','马上完成',()=>act('skipGrowth'));
+    }
+    // The first visit grows a town behind a blocking overlay. Its privacy
+    // entry remains visible and operable throughout that opening sequence.
+    if (privacyButton) {
+      const r: Rect = privacyButton;
+      paint.panel(r,10);
+      paint.text('隐私政策',r.x+r.w/2,r.y+r.h/2,13,ink,'center',true);
+      hit(r,()=>act('privacy',undefined,false));
     }
     if(climate.mode)climate.paint(paint,scaleX);
     return true;

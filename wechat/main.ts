@@ -71,12 +71,26 @@ export function start(wx:any, screen:any, env:any) {
   const session=isTapTap && createTapSession(wx,import.meta.env.VITE_TAPTAP_AUTH_ORIGIN,status=>hud.setState({loginStatus:status}))
   if (session) hud.setState({loginStatus:'未登录'})
   if (isTapTap) hud.setState({
+    showPrivacy:true,
     codeShareOnly:share.codeShareOnly,
     canAddToDesktop:typeof wx.createHomeScreenWidget === 'function',
     canSavePostcard:typeof wx.saveImageToPhotosAlbum === 'function',
   })
   async function towns(){ hud.setState({towns:await model.towns(),townName:model.townName}) }
   async function action(name:string,value?:string|number|boolean) {
+    if (name==='privacy' && isTapTap) {
+      // Native feedback remains readable even while the welcome town is growing.
+      const explain=(content:string)=>wx.showModal({title:'隐私政策',content,showCancel:false,confirmText:'知道了'})
+      if (!wx.openPrivacyContract) {
+        explain('当前版本无法打开隐私政策，请更新 TapTap 后重试。')
+        return
+      }
+      const retry=()=>explain('隐私政策暂未打开，请返回后再点一次重试。')
+      try {
+        wx.openPrivacyContract({fail:retry})
+      } catch { retry() }
+      return
+    }
     model.dismissWelcome()
     switch(name){
       case 'previewTime': climate.preview('time',Number(value));return

@@ -22,6 +22,8 @@ npm run test:taptap
 
 ### TapTap 平台配置
 
+首屏建造工具栏与「小镇手册 → 小镇设置」都提供「隐私政策」。点击后调起 TapTap 官方协议全文，首次自动建镇期间也能查看。正式版本需在开发者中心「小游戏管理 → 基础配置 → 协议配置」按实际能力完善并启用本游戏的隐私保护指引，保留官方隐私授权弹窗。真机验收时检查所示运营主体及协议全文，再分别验证玩家同意与拒绝受保护能力时的表现。[官方隐私协议接口](https://developer.taptap.cn/minigameapidoc/dev/api/open-api/privacy/tap.openPrivacyContract/) · [小游戏行为规范](https://developer.taptap.cn/minigameapidoc/tap-operation/operation-standards/behavior-standards/)
+
 - `TAPTAP_APP_ID` 可在构建时写入调试工程。使用开发者中心「小游戏基本信息」中的小游戏 ID。
 - 分享默认复制完整小镇代码。已有审核通过的卡片模板时，在构建前设置 `TAPTAP_SHARE_TEMPLATE` 为模板 ID，即可打开 TapTap 分享面板。小镇代码较短时随卡片传递，较长时先复制完整存档。[官方分享说明](https://developer.taptap.cn/minigameapidoc/dev/tutorial/open-capabilities/share/)
 - 包内的 `licenses.json` 收录 Little City 和 Three.js 的许可证。

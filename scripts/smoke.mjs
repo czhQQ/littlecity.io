@@ -128,7 +128,8 @@ try {
         localStorage.setItem(k,v)
       }, removeStorageSync:k=>localStorage.removeItem(k),getStorageInfoSync:()=>({keys:Object.keys(localStorage)}),
       showLoading:()=>log.push('loading'),hideLoading:()=>log.push('loaded'),
-      showModal:o=>{modals.push(o.title);if(['收到一座小镇','分享这座大城镇'].includes(o.title))o.success?.({confirm:true})
+      showModal:o=>{modals.push(o.title);if(o.title==='隐私政策')q.privacyNotice=o.content
+        else if(['收到一座小镇','分享这座大城镇'].includes(o.title))o.success?.({confirm:true})
         else if(o.editable)o.success?.({confirm:true,content:q.input??o.content})},
       getLaunchOptionsSync:()=>({}),
       createInnerAudioContext:()=>({paused:true,play(){this.paused=false;log.push('music')},pause(){this.paused=true},onError(){},onEnded(){},destroy(){}}),
@@ -141,6 +142,7 @@ try {
     if(isTapTap) {
       // Exercise the additional-canvas fallback used by native Tap hosts.
       delete host.createOffscreenCanvas
+      host.openPrivacyContract=o=>{log.push('privacy');o.success?.({})}
       host.showShareboard=o=>{if(!o.templateId)throw Error('Missing share template');q.card={templateId:o.templateId,sceneParam:o.sceneParam};o.success?.({})}
       host.saveImageToPhotosAlbum=o=>{q.album=o.filePath;log.push('album');o.success?.({})}
       host.hasHomeScreenWidgetAndPinned=o=>o.success({hasWidget:false,isAdded:false,isPinned:false})
@@ -183,6 +185,20 @@ try {
   const shots=async name=>page.screenshot({path:path.join(qa,name.replace('微信版',platform+'版')+'.png')})
   const receiveSharedTown=()=>page.evaluate(({code,key})=>q.emit('Show',{scene:1001,query:{[key]:code}}),
     {code:fixture.code,key:isTapTap?'sceneParam':'town'})
+  async function checkPrivacyTarget() {
+    await page.waitForFunction(()=>q.letters.some(word=>word.t==='隐私政策'))
+    const box=await page.evaluate(()=>{
+      const label=q.letters.findLast(word=>word.t==='隐私政策')
+      return {x:label.x,y:label.y,safe:q.host.getWindowInfo().safeArea}
+    })
+    const before=await page.evaluate(()=>q.log.filter(event=>event==='privacy').length)
+    for(const dx of [-19.9,19.9]) for(const dy of [-19.9,19.9]) {
+      const x=box.x+dx,y=box.y+dy
+      assert.ok(x>=box.safe.left && x<box.safe.right && y>=box.safe.top && y<box.safe.bottom)
+      await tap(x,y)
+    }
+    assert.equal(await page.evaluate(()=>q.log.filter(event=>event==='privacy').length),before+4)
+  }
   function checkShareTitle(title,townName) {
     assert.ok(typeof title==='string' && title.includes(gameTitle) && title.includes(townName),'分享标题应同时显示正式游戏名和实际镇名：'+title)
     assert.doesNotMatch(title,/little\s*city/i)
@@ -526,6 +542,11 @@ try {
     console.log(JSON.stringify(result,null,2))
   } else {
   await open()
+  if(isTapTap) {
+    await checkPrivacyTarget()
+    steps.push('新玩家首屏的隐私政策可点击，40×40 逻辑像素范围四角均能调起官方接口')
+    await open()
+  }
   // Start with one fixed historical town and prove that the onShow share callback can import it.
   await receiveSharedTown()
   await page.waitForFunction(()=>q.letters.some(w=>w.t==='导入的小镇'),null,{timeout:45000})
@@ -547,6 +568,22 @@ try {
   await open()
   assert.equal((await state())[0].code,placed)
   steps.push('关闭重开恢复最后编辑')
+  if(isTapTap) {
+    await page.setViewportSize({width:320,height:568})
+    await page.evaluate(()=>q.resize(320,568,devicePixelRatio))
+    await page.waitForFunction(()=>GameGlobal.littleCityEnvironment.innerWidth===320)
+    await checkPrivacyTarget()
+    await page.evaluate(()=>{q.host.openPrivacyContract=o=>o.fail({})})
+    await click('隐私政策')
+    await page.waitForFunction(()=>q.privacyNotice?.includes('隐私政策暂未打开'))
+    await page.evaluate(()=>{delete q.host.openPrivacyContract})
+    await click('隐私政策')
+    await page.waitForFunction(()=>q.privacyNotice?.includes('当前版本无法打开隐私政策'))
+    assert.equal((await state())[0].code,placed,'查看隐私政策及失败重试均不会在岛上放置方块')
+    await page.setViewportSize({width:device.width,height:device.height})
+    await open()
+    steps.push('320 像素宽旧存档首屏的隐私入口避开安全区，接口失败及旧客户端显示对应提示，原城镇保存完整')
+  }
   await shots('微信版-建造画面')
   await click('导入的小镇');await click('分享迁移')
   if(!isTapTap || (await words()).includes('复制小镇代码')) {
@@ -563,9 +600,12 @@ try {
     await page.waitForFunction(()=>q.log.includes('album'))
     assert.ok(await page.evaluate(()=>q.album.startsWith('data:image/jpeg')))
     steps.push('生成当前小镇的明信片、预览并调用原生相册保存')
-    await click('导入的小镇');await click('小镇设置');await click('添加到桌面')
+    await click('导入的小镇');await click('小镇设置');await click('隐私政策')
+    await page.waitForFunction(()=>q.log.includes('privacy'))
+    await click('添加到桌面')
     await page.waitForFunction(()=>q.log.includes('widget'))
     steps.push('从小镇设置唤起原生桌面小组件请求')
+    steps.push('小镇设置可以直接打开平台隐私政策')
     await open()
     await page.evaluate(code=>{q.clip=code},fixture.code)
     await click('导入的小镇');await click('分享迁移');await click('导入小镇代码')
