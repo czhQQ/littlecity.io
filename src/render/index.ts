@@ -337,6 +337,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // ── materials ────────────────────────────────────────────────────────────
   const v3 = (): { value: THREE.Vector3 } => ({ value: new THREE.Vector3() });
   const surfaceUniforms = {
+    uMovingPool: { value: false },
     uTownIds: townIds,
     uSlots: { value: slotTex as THREE.Texture },
     uWind: { value: windTex as THREE.Texture },
@@ -416,6 +417,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     uRed: v3(),
   };
   const surfaceMaterial = new THREE.RawShaderMaterial({
+    defines: nativeTown ? { TAP_ORBIT_CLIP: 1 } : {},
     glslVersion: THREE.GLSL3,
     vertexShader: surfaceVertex,
     fragmentShader: townFragment,
@@ -436,10 +438,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // (CAP: its back faces, flat and dark). Nothing inside the map is touched by either.
   const moverMaterial = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3,
-    defines: { EDGECUT: 1 },
+    defines: nativeTown ? { TAP_ORBIT_CLIP: 1 } : { EDGECUT: 1 },
     vertexShader: surfaceVertex,
     fragmentShader: townFragment,
-    uniforms: surfaceUniforms,
+    uniforms: nativeTown ? { ...surfaceUniforms, uMovingPool: { value: true } } : surfaceUniforms,
   });
   const capMaterial = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3,
@@ -674,6 +676,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       const c = m.clone();
       c.uniforms = uniforms ?? m.uniforms;
       c.defines = { ...m.defines, PERSP: 1, ...(revz ? { REVZ: 1 } : {}), ...more };
+      if (c.defines.TAP_ORBIT_CLIP) {
+        delete c.defines.TAP_ORBIT_CLIP;
+        if (m === moverMaterial) c.defines.EDGECUT = 1;
+      }
       return c;
     };
     // Every material that draws into the scene's depth buffer has a twin here (the movers' and the
