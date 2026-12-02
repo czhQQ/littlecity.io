@@ -34,7 +34,12 @@ try {
   page.on('console',e=>{if(e.type()==='error')faults.push(e.text())})
   const modules={}
   for(const name of ['game','runtime','native-compat','city'])modules[name]=await readFile(path.join(out,name+'.js'),'utf8')
-  const factories = Object.entries(modules).map(([k,v])=>'mods["./'+k+'.js"] = function(module,exports,require){\n'+v+'\n};').join('\n')
+  const factories = Object.entries(modules).map(([name,code])=>{
+    // Android's tj-proxy occupies a name in the compiled GameContext. Inject
+    // it inside the CommonJS factory so a colliding function gets overwritten.
+    const proxy=isTapTap && name==='city' ? 'var tj = GameGlobal.tap;\n' : ''
+    return 'mods["./'+name+'.js"] = function(module,exports,require){\n'+proxy+code+'\n};'
+  }).join('\n')
   // The native VM has no browser DOM. Keep these browser objects available only
   // to the host shim that creates real canvases and delivers input.
   const boot=isTapTap?'(function(globalThis,window,self,document,navigator,localStorage,fetch,Image){\n'+factories+'\n})(GameGlobal);':factories

@@ -37,7 +37,17 @@ await build({
   build:{
     target:'es2019', outDir:out, emptyOutDir:tapTarget, minify:'oxc', reportCompressedSize:false,
     lib:{entry:from('wechat','main.ts'), formats:['cjs'], fileName:()=>'city.js'},
-    rolldownOptions:{output:{codeSplitting:false,banner:"const {WeakRef,FinalizationRegistry,Intl}=require('./native-compat.js');"+scope}}
+    rolldownOptions:{output:{
+      codeSplitting:false,
+      banner:"const {WeakRef,FinalizationRegistry,Intl}=require('./native-compat.js');"+scope,
+      // Tap's Android GameContext installs tj-proxy in the module scope. Keep
+      // private game bindings inside a closure, including after minification.
+      ...(tapTarget ? {
+        postBanner:';(function () {',
+        postFooter:'})();',
+        minify:{compress:true, mangle:{reserved:['tj']}, codegen:true}
+      } : {})
+    }}
   }
 })
 for(const file of ['runtime.js','native-compat.js','hud-icons.png']){
