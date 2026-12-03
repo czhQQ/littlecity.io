@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { writeFile } from 'node:fs/promises'
+import { readFile,writeFile } from 'node:fs/promises'
 
 // Generator 2, seed 744441487, the original twelve trees. The town must grow
 // through partial buffer uploads. Loading an already finished town cannot test this.
 export const riverIsland = 'TEMFXC6dtI9GXyz1AelKYMmj6ywezpZp4T1XjoP4U09-6MhqalgjWKjlc9_fz8YbFeUOmM8'
 
 export async function checkRiverRendering(page, folder, citySha256, mode, material) {
+  const noDepth = process.argv.includes('--depthless-gl'),forceCompatibility = process.argv.includes('--force-depth-compat')
+  if (noDepth || forceCompatibility) {
+    await page.addInitScript(({noDepth,forceCompatibility}) => {
+      if (forceCompatibility) window.localStorage.setItem('littlecity.tap.depthMode.v1','compatibility')
+      if (!noDepth) return
+      const gl = window.WebGL2RenderingContext.prototype,enable = gl.enable
+      gl.enable = function(cap) {
+        if (cap === this.DEPTH_TEST) return this.disable(cap)
+        return enable.call(this,cap)
+      }
+    },{noDepth,forceCompatibility})
+  }
   await page.addInitScript(({mode,material}) => {
     const gl = window.WebGL2RenderingContext.prototype
     if (material === 'no-parallel') {
@@ -202,6 +214,18 @@ export async function checkRiverRendering(page, folder, citySha256, mode, materi
   assert.deepEqual(loaded.world,saved.world,'The renderer must reopen the edited river town')
   assert.ok(loaded.triangles>10000,'Saved town must render on reopening')
   await page.screenshot({path:path.join(folder,profile+'-重进存档.png')})
+  if (process.argv.includes('--building-views')) {
+    const { measureBuildingViews,compareBuildingViews } = await import('./tap-building-views.mjs')
+    const label = profile+(process.argv.includes('--depthless-gl') ? '-设备无深度' : '-正常逐栋')
+    const measured = await measureBuildingViews(page,folder,loaded.code,{label,citySha256})
+    if (process.env.LC_BUILDING_REFERENCE) {
+      const reference = JSON.parse(await readFile(process.env.LC_BUILDING_REFERENCE,'utf8'))
+      const compared = compareBuildingViews(reference,measured)
+      await writeFile(path.join(folder,label+'-与参照比较.json'),JSON.stringify(compared,null,2)+'\n')
+      assert.deepEqual(compared.lostHouses,[],'A visible roof, wall or terrace vanished in a matched view')
+      assert.deepEqual(compared.reducedHouses,[],'A visible roof, wall or terrace lost half of its reference coverage')
+    }
+  }
   const depthFault = process.argv.includes('--broken-texture-depth') ? 'texture' : process.argv.includes('--broken-mrt-depth') ? 'mrt' : null
   if (process.argv.includes('--house-visibility') || depthFault) {
     const { checkHouseVisibility,assertHouseVisibility } = await import('./tap-house-visibility.mjs')

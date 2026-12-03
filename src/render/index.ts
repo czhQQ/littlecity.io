@@ -65,6 +65,7 @@ import { packOutputs, unpackFragment, usesDirect3D, type Properties } from './pa
 import { GROUND_MAP, heightFragment, heightVertex, shadeFragment } from './shaders/ground';
 import { surfaceFragment, surfaceVertex } from './shaders/surface';
 import { singleTownOutput } from './shaders/native-town';
+import { colorDepthFormat, createColorDepth, readColorDepth, readGroundHeight, testColorDepth } from './color-depth';
 import { SLOT_AIR, SLOT_LIFTED, SLOT_WIDTH, SlotTable } from './slots';
 import { buildTerrainColumns } from '@/gen/terrain/terrain.gen';
 import { createGroundMotion } from './ground-motion';
@@ -158,6 +159,7 @@ function looksLikePhone(): boolean {
 }
 
 interface PresentationOptions extends ViewOptions {
+  nativeDepth?: 'hardware' | 'compatibility';
   /** Keep the host screen at native density while drawing the town at outputPixelRatio. */
   displayPixelRatio?: (width: number, height: number) => number;
 }
@@ -221,6 +223,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // Where the browser draws through Direct3D the town goes into one packed target, split afterwards into
   // the two below (./packed.ts says why). `opts.packed` is for the tests.
   const nativeTown = import.meta.env.VITE_TAPTAP === '1' && opts.outputPixelRatio !== undefined;
+  const depthFormat = nativeTown && opts.nativeDepth === 'compatibility' ? colorDepthFormat(renderer) : null;
   const packed = !nativeTown && (opts.packed ?? usesDirect3D(renderer.getContext()));
   // Asked once, now: a question to the graphics card waits for whatever shaders are being built.
   const gpuName = ((): string => {
@@ -232,16 +235,21 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   interface TownTarget {
     out: THREE.WebGLRenderTarget;
     draw: THREE.WebGLRenderTarget;
-    depth: THREE.DepthTexture;
+    depth: THREE.Texture;
+    coverage?: ReturnType<typeof createColorDepth>;
   }
   const townTarget = (w: number, h: number, depthType: THREE.TextureDataType): TownTarget => {
     if (nativeTown) {
       // Colour is where all opaque visibility is decided. Keep its D24 renderbuffer entirely
       // independent of sampleable depth, float depth, integer colour attachments and MRT.
-      const draw = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, stencilBuffer: false,
+      const draw = new THREE.WebGLRenderTarget(w, h, { depthBuffer: !depthFormat, stencilBuffer: false,
         minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
-      const out = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, stencilBuffer: false,
+      const out = new THREE.WebGLRenderTarget(w, h, { depthBuffer: !depthFormat, stencilBuffer: false,
         minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
+      if (depthFormat) {
+        const coverage = createColorDepth(w, h, depthFormat);
+        return { out, draw, depth: coverage.front.texture, coverage };
+      }
       const depth = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
       out.depthTexture = depth;
       return { out, draw, depth };
@@ -278,7 +286,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     return { out, draw, depth };
   };
   const disposeTarget = (t: TownTarget): void => {
-    t.depth.dispose();
+    if (t.coverage) t.coverage.dispose();
+    else t.depth.dispose();
     t.out.dispose();
     if (t.draw !== t.out) t.draw.dispose();
   };
@@ -294,7 +303,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   const townIds = { value: false };
   /** The town's shaders, writing whichever the town's target takes. */
   const townPass = (fragment: string): string => nativeTown ? singleTownOutput(fragment) : packed ? packOutputs(fragment) : fragment;
-  const townFragment = townPass(surfaceFragment);
+  const surfaceShader = readGroundHeight(surfaceFragment, depthFormat);
+  const townFragment = depthFormat ? testColorDepth(townPass(surfaceShader), depthFormat) : townPass(surfaceShader);
   /** The half-resolution ink mask: made the first time a level uses it. */
   let inkRT: THREE.WebGLRenderTarget | null = null;
   const inkTarget = (): THREE.WebGLRenderTarget => {
@@ -307,8 +317,11 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // Grounding: the town's heights from straight above, and the shade baked from them (shaders/ground.ts).
   // A soft shade: phones bake it smaller whatever their level.
   const groundSize = phone || halfInk ? 512 : 1024;
-  const heightRT = new THREE.WebGLRenderTarget(groundSize, groundSize, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true, stencilBuffer: false, generateMipmaps: false });
-  heightRT.depthTexture = new THREE.DepthTexture(groundSize, groundSize, THREE.UnsignedIntType);
+  const heightRT = new THREE.WebGLRenderTarget(groundSize, groundSize, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    format: depthFormat === 'float' ? THREE.RedFormat : THREE.RGBAFormat,
+    type: depthFormat === 'float' ? THREE.FloatType : THREE.UnsignedByteType,
+    depthBuffer: !depthFormat, stencilBuffer: false, generateMipmaps: false });
+  if (!depthFormat) heightRT.depthTexture = new THREE.DepthTexture(groundSize, groundSize, THREE.UnsignedIntType);
   // The shade is soft, so it is baked at half the size: a quarter of the work each time it is redrawn.
   const shadeRT = new THREE.WebGLRenderTarget(groundSize / 2, groundSize / 2, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, generateMipmaps: false, colorSpace: THREE.NoColorSpace });
 
@@ -337,6 +350,8 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   // ── materials ────────────────────────────────────────────────────────────
   const v3 = (): { value: THREE.Vector3 } => ({ value: new THREE.Vector3() });
   const surfaceUniforms = {
+    uDepthPass: { value: -1 },
+    uDepthImage: { value: null as THREE.Texture | null },
     uMovingPool: { value: false },
     uTownIds: townIds,
     uSlots: { value: slotTex as THREE.Texture },
@@ -371,7 +386,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     uFlowerA: v3(),
     uFlowerB: v3(),
     uFlowerC: v3(),
-    tHeight: { value: heightRT.depthTexture as THREE.Texture },
+    tHeight: { value: (depthFormat ? heightRT.texture : heightRT.depthTexture) as THREE.Texture },
     tShade: { value: shadeRT.texture as THREE.Texture },
     uMap: { value: new THREE.Vector4(GROUND_MAP.x0, GROUND_MAP.z0, 1 / GROUND_MAP.size, GROUND_MAP.top) },
     uMapRange: { value: GROUND_MAP.range },
@@ -457,7 +472,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     glslVersion: THREE.GLSL3,
     defines: { OVERLAY: 1 },
     vertexShader: surfaceVertex,
-    fragmentShader: surfaceFragment,
+    fragmentShader: readColorDepth(surfaceShader, depthFormat),
     uniforms: surfaceUniforms,
     transparent: true,
     blending: THREE.CustomBlending,
@@ -472,16 +487,19 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
   const heightMaterial = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: heightVertex,
-    fragmentShader: heightFragment,
+    fragmentShader: depthFormat ? `precision highp float; out vec4 height;
+      void main(){height=${depthFormat === 'bytes' ? 'clamp(gl_FragCoord.z*4.0-vec4(0.,1.,2.,3.),0.,1.)' : 'vec4(gl_FragCoord.z)'};}` : heightFragment,
     uniforms: { uSlots: surfaceUniforms.uSlots, uMap: surfaceUniforms.uMap, uMapRange: surfaceUniforms.uMapRange, uBare: { value: 0 } },
     side: THREE.DoubleSide,
-    colorWrite: false,
+    colorWrite: !!depthFormat, depthTest: !depthFormat, depthWrite: !depthFormat,
+    blending: depthFormat ? THREE.CustomBlending : THREE.NoBlending,
+    blendEquation: THREE.MinEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
   });
   const toLight = Math.hypot(LIGHT[0], LIGHT[2]);
   const shadeMaterial = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: screenVertex,
-    fragmentShader: shadeFragment,
+    fragmentShader: readGroundHeight(shadeFragment, depthFormat),
     uniforms: {
       tHeight: surfaceUniforms.tHeight,
       uMap: surfaceUniforms.uMap,
@@ -496,7 +514,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     glslVersion: THREE.GLSL3,
     defines: { GHOST: 1 },
     vertexShader: surfaceVertex,
-    fragmentShader: surfaceFragment,
+    fragmentShader: readColorDepth(surfaceShader, depthFormat),
     uniforms: surfaceUniforms,
     blending: THREE.NoBlending,
   });
@@ -573,7 +591,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       glslVersion: THREE.GLSL3,
       defines,
       vertexShader: screenVertex,
-      fragmentShader: compositeFragment,
+      fragmentShader: readColorDepth(compositeFragment, depthFormat),
       uniforms: compositeUniforms,
       depthTest: false,
       depthWrite: false,
@@ -586,7 +604,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     glslVersion: THREE.GLSL3,
     defines: { INK_ONLY: 1 },
     vertexShader: screenVertex,
-    fragmentShader: compositeFragment,
+    fragmentShader: readColorDepth(compositeFragment, depthFormat),
     uniforms: inkUniforms,
     depthTest: false,
     depthWrite: false,
@@ -597,6 +615,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     { tHeight: surfaceUniforms.tHeight, tDepth: surfaceUniforms.tDepth, uMap: surfaceUniforms.uMap, uMapRange: surfaceUniforms.uMapRange, uZOrigin: surfaceUniforms.uZOrigin, uZAxis: surfaceUniforms.uZAxis, uCanvas: surfaceUniforms.uCanvas, uFocal: surfaceUniforms.uFocal, uClip: surfaceUniforms.uClip },
     phone,
     pixelRatio,
+    depthFormat,
   );
 
   let ghostRT: THREE.WebGLRenderTarget | null = null;
@@ -923,6 +942,7 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
     for (const t of eye ? [town, eye] : [town]) {
       t.out.setSize(sw, sh);
       if (t.draw !== t.out) t.draw.setSize(sw, sh);
+      t.coverage?.setSize(sw, sh);
     }
     if (halfInk) inkTarget().setSize(Math.max(1, w >> 1), Math.max(1, h >> 1));
   };
@@ -1908,8 +1928,10 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
         for (const c of moverCaps) c.visible = false;
         scene.overrideMaterial = heightMaterial;
         renderer.setRenderTarget(heightRT);
+        if (depthFormat) renderer.setClearColor(0xffffff, 1);
         renderer.clear(true, true, false);
         renderer.render(scene, mapCamera);
+        if (depthFormat) renderer.setClearColor(0x000000, 0);
         scene.overrideMaterial = null;
         paperMesh.visible = true;
         moverPools.forEach((p, i) => (p.mesh.visible = shown[i]!));
@@ -1923,6 +1945,38 @@ export function createTownView(canvas: HTMLCanvasElement, opts: PresentationOpti
       const depthBuffer = renderer.state.buffers.depth;
       const reversed = lens !== null && revz;
       const target = lens ? eyeTarget() : town;
+      if (target.coverage) {
+        const materials = lens ? perspMaterials() : null;
+        const opaque = [materials?.surface ?? surfaceMaterial, materials?.bare ?? bareMaterial,
+          materials?.movers ?? moverMaterial, materials?.cap ?? capMaterial];
+        for (const m of opaque) {
+          m.blending = THREE.CustomBlending;
+          m.blendEquation = THREE.MinEquation;
+          m.blendSrc = m.blendDst = THREE.OneFactor;
+          m.depthWrite = m.depthTest = false;
+        }
+        renderer.setClearColor(0xffffff, 1);
+        paperMesh.visible = false;
+        townIds.value = true;
+        let previous: THREE.Texture | null = null;
+        try {
+          for (const [stage, buffer] of target.coverage.passes.entries()) {
+            surfaceUniforms.uDepthPass.value = stage;
+            surfaceUniforms.uDepthImage.value = previous;
+            renderer.setRenderTarget(buffer);
+            renderer.clear(true, false, false);
+            renderer.render(scene, eyeCamera);
+            previous = buffer.texture;
+          }
+        } finally {
+          surfaceUniforms.uDepthPass.value = -1;
+          surfaceUniforms.uDepthImage.value = target.depth;
+          renderer.setClearColor(0x000000, 0);
+          for (const m of opaque) m.blending = THREE.NoBlending;
+          paperMesh.visible = true;
+          townIds.value = false;
+        }
+      }
       renderer.setRenderTarget(target.draw);
       if (reversed) depthBuffer.setReversed(true);
       renderer.clear(true, true, false);

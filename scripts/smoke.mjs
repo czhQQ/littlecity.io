@@ -18,6 +18,8 @@ const qa=process.env.LC_QA_REPORTS || (isTapTap?path.join(root,'验收','TapTap'
 const visual=process.argv.includes('--baseline')?'baseline':process.argv.includes('--candidate')?'candidate':null
 const controls=process.argv.includes('--controls')
 const performanceRun=isTapTap && process.argv.includes('--performance')
+const depthModes=isTapTap && process.argv.includes('--depth-modes')
+const xiaomiProfile=isTapTap && process.argv.includes('--xiaomi-15')
 const renderCheck=isTapTap && process.argv.includes('--render-check')
 const historical=performanceRun && !process.argv.includes('--fresh')
 const branding=process.argv.includes('--branding')
@@ -65,7 +67,7 @@ try {
     if(file==='favicon.ico')return route.fulfill({status:204,body:''})
     return route.fulfill({body:await readFile(path.join(out,file)),contentType:file.endsWith('webp')?'image/webp':file.endsWith('png')?'image/png':'application/octet-stream'})
   })
-  await page.addInitScript(({device, seeded, controlsTown, atlasIds, titleProbe, isTapTap, renderCheck})=>{
+  await page.addInitScript(({device, seeded, controlsTown, atlasIds, titleProbe, isTapTap, renderCheck, xiaomiProfile, depthModes})=>{
     const events={}, letters=[],icons=[],log=[],modals=[],prefWrites=[],partialReads=[]
     const prefix=isTapTap?'littlecity.tap.':'littlecity.wx.'
     let screen, hudCanvas
@@ -170,6 +172,16 @@ try {
     window.GameGlobal=seeded?{requestAnimationFrame:cb=>{frames.set(++frameId,cb);return frameId},cancelAnimationFrame:id=>frames.delete(id)}:{requestAnimationFrame:cb=>requestAnimationFrame(cb),cancelAnimationFrame:id=>cancelAnimationFrame(id)}
     host.getSystemInfoSync=host.getWindowInfo
     if(isTapTap) {
+      host.getDeviceInfo=()=>({brand:'Xiaomi',model:xiaomiProfile?'24129PN74C':depthModes?localStorage.getItem('qa.phone')||'other':'other'})
+      if(depthModes && localStorage.getItem('qa.badDepth')==='1') {
+        const gl=window.WebGL2RenderingContext.prototype, drawArrays=gl.drawArrays
+        gl.drawArrays=function(...args) {
+          if(this.getParameter(this.VIEWPORT)[2]!==4) return drawArrays.apply(this,args)
+          const enabled=this.isEnabled(this.DEPTH_TEST)
+          this.disable(this.DEPTH_TEST)
+          try { return drawArrays.apply(this,args) } finally { if(enabled)this.enable(this.DEPTH_TEST) }
+        }
+      }
       // Exercise the additional-canvas fallback used by native Tap hosts.
       delete host.createOffscreenCanvas
       host.openPrivacyContract=o=>{log.push('privacy');o.success?.({})}
@@ -189,7 +201,7 @@ try {
       menuShare(){return events.ShareAppMessage?.at(-1)?.()},
       resize(w,h,ratio){width=w;height=h;dpr=ratio;emit('WindowResize',{windowWidth:w,windowHeight:h})},
       select(label){const word=letters.findLast(v=>v.t===label);if(!word)return false;tap(word.x+2,word.y);return true}}
-  },{device,seeded:renderCheck?riverIsland:visual?fixture.code:null,controlsTown:(controls||branding||historical)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null,isTapTap,renderCheck})
+  },{device,seeded:renderCheck?riverIsland:visual?fixture.code:null,controlsTown:(controls||branding||historical||depthModes)?fixture.code:null,atlasIds,titleProbe:branding?gameTitle:null,isTapTap,renderCheck,xiaomiProfile,depthModes})
   async function open() {
     await page.goto('http://littlecity.test')
     await page.addScriptTag({url:'http://littlecity.test/boot.js'})
@@ -451,13 +463,17 @@ try {
       }
       try { env.__lc.view.render(q.signals) } finally { renderer.render=render }
       // Tap renders colour and object IDs consecutively with the same scene and camera.
-      const second=passes.findIndex((v,i)=>i>0 && v.target && passes[i-1].target &&
+      const second=passes.findLastIndex((v,i)=>i>0 && v.target && passes[i-1].target &&
         v.scene===passes[i-1].scene && v.camera===passes[i-1].camera && v.target!==passes[i-1].target)
+      const coverage=second<0?[]:passes.slice(0,second-1).filter(v=>v.target &&
+        v.scene===passes[second].scene && v.camera===passes[second].camera).map(({target})=>({
+        depth:target.depthBuffer,attachments:target.textures.length,
+      }))
       const town=second<0?[]:passes.slice(second-1,second+1).map(({target})=>({
         width:target.width,height:target.height,id:target.texture.uuid,attachments:target.textures.length,
         depth:target.depthBuffer,sampleableDepth:!!target.depthTexture,
       }))
-      return {town,screen:[q.screen.width,q.screen.height],hud:[q.hud.width,q.hud.height]}
+      return {coverage,town,screen:[q.screen.width,q.screen.height],hud:[q.hud.width,q.hud.height]}
     })
     await launch()
     if(isTapTap) {
@@ -465,8 +481,12 @@ try {
       assert.deepEqual(buffers.hud,buffers.screen)
       assert.deepEqual(buffers.screen,[device.width*device.dpr,device.height*device.dpr])
       assert.equal(buffers.town.length,2,'真实城镇应连续绘制独立颜色和物件 ID 目标')
-      assert.ok(buffers.town.every(t=>t.attachments===1 && t.depth),'两个单附件目标均应启用深度')
-      assert.deepEqual(buffers.town.map(t=>t.sampleableDepth),[false,true],'颜色使用独立深度，墨线与天气可采样 ID 通道的深度')
+      assert.ok(buffers.town.every(t=>t.attachments===1 && t.depth===!xiaomiProfile))
+      assert.deepEqual(buffers.town.map(t=>t.sampleableDepth),[false,!xiaomiProfile])
+      if (xiaomiProfile) {
+        assert.ok([1,3].includes(buffers.coverage.length),'兼容绘制通过颜色附件记录最近的表面')
+        assert.ok(buffers.coverage.every(t=>!t.depth && t.attachments===1))
+      } else assert.deepEqual(buffers.coverage,[])
       for(const {width:w,height:h} of buffers.town) {
         assert.ok(w*h<=720*1280 && w>=device.width && h>=device.height,'城镇分辨率在 GPU 预算内且覆盖逻辑像素')
       }
@@ -654,6 +674,29 @@ try {
     const material=noParallel?'no-parallel':process.argv.includes('--full-material')?'full':'auto'
     await checkRiverRendering(page,qa,createHash('sha256').update(modules.city).digest('hex'),mode,material)
     assert.deepEqual(faults,[])
+  } else if(depthModes) {
+    const observations=[]
+    async function currentMode(expected) {
+      await open()
+      await click('对照小镇');await click('小镇设置');await click('画面模式')
+      assert.ok((await words()).includes('本次使用'+expected+'。'),expected+' should actually be in use')
+      observations.push(expected)
+    }
+    await currentMode('标准绘制')
+    const original=(await state())[0].code
+    await page.evaluate(()=>localStorage.setItem('qa.phone','24129PN74C'))
+    await currentMode('兼容绘制')
+    await click('标准绘制')
+    await currentMode('标准绘制')
+    await click('自动选择')
+    await page.evaluate(()=>{localStorage.removeItem('qa.phone');localStorage.setItem('qa.badDepth','1')})
+    await currentMode('兼容绘制')
+    await click('兼容绘制')
+    await page.evaluate(()=>localStorage.removeItem('qa.badDepth'))
+    await currentMode('兼容绘制')
+    assert.equal((await state())[0].code,original)
+    assert.deepEqual(faults,[])
+    await writeFile(path.join(qa,'画面模式回归.json'),JSON.stringify({citySha256:createHash('sha256').update(modules.city).digest('hex'),observations,preservedTown:true,faults},null,2)+'\n')
   } else if(performanceRun) {
     const metrics=await measureTapPerformance(page,device,{historical})
     assert.deepEqual(faults,[])

@@ -1,10 +1,12 @@
 # little city
 
-## 小小城手记 · TapTap 小游戏 1.0.5
+## 小小城手记 · TapTap 小游戏 1.0.6
 
 `taptap` 分支基于微信小游戏 1.0.0。原生入口在 `taptap/game.js`，建造、飞行和环境模拟复用原版 Three.js 渲染器。游戏为中文竖屏，音乐和图鉴随包提供。小镇和偏好保存在本机，可通过「小镇手册 → 分享迁移」复制小镇代码，或导入另一台设备上的小镇。
 
-TapTap 版用独立的深度缓冲绘制建筑和地形，等第一帧完整着色后再关闭加载提示。点顶部的日月、四季或天气图标即可展开对应的滑条。系统拒绝写入剪贴板时，可以长按手动复制完整代码。可装入单个二维码的小镇也可以截图分享。
+TapTap 版等第一帧完整着色后再关闭加载提示。小米 15 默认使用兼容绘制，用颜色纹理记录每个像素最近的表面，避免依赖离屏深度附件判断建筑遮挡。其他机型启动时检查深度附件的实际遮挡结果，再选择画面模式。可在「小镇手册 → 小镇设置 → 画面模式」切换，重开游戏后生效。
+
+点顶部的日月、四季或天气图标即可展开对应的滑条。系统拒绝写入剪贴板时，可以长按手动复制完整代码。可装入单个二维码的小镇也可以截图分享。
 
 ### 构建和试玩
 
@@ -22,7 +24,7 @@ npm run test:taptap
 
 `npm run test:taptap -- --render-check` 会在固定空岛上实际建成河畔小镇，核对屏幕使用的 GPU 缓冲和游戏生成的顶点数据，并检查盖房及重进存档。默认模拟仅接受三参数缓冲上传的宿主，可追加 `--standard-gl`、`--ignore-view` 或 `--no-readback` 对照其他宿主行为。
 
-加入 `--house-visibility` 会逐类测量冷启动后的画面中屋顶与墙面的实际可见面积。用 `--broken-texture-depth` 可模拟离屏深度纹理失效，同时验证建筑显示。
+加入 `--house-visibility` 会逐类测量屋顶与墙面的实际可见面积，`--building-views` 则在四个机位逐栋对照。用 `--broken-texture-depth` 可模拟离屏深度纹理失效。`npm run test:taptap -- --depth-modes` 检查画面模式识别、设置持久化和存档。性能测试可加 `--xiaomi-15` 让本地宿主选择该机型的画面模式。
 
 TapTap 首包内含全部 110 张图鉴插图和三首钢琴曲，可离线使用。插图按界面实际展示宽度导出为 240 像素，保留透明通道。背景音乐采用单声道 MP3。更新原始媒体后，可使用 Pillow 和 FFmpeg 运行 `python scripts/compact-taptap-media.py`，刷新 `taptap/media` 下的资源。[TapTap 启动优化指南](https://developer.taptap.cn/minigameapidoc/dev/tutorial/performance/launch/launch-speed/)
 

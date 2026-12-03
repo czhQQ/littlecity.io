@@ -4,19 +4,20 @@ import { GAME_TITLE } from './game-title';
 import { Paint, clamp, inside, ink, muted, paper, line, leaf, type Rect, type HudUpdate } from './hud-paint';
 import { ClimateSlider, climateButtons, type ClimateMode } from './hud-climate';
 import { isTapTap } from './target';
+import { depthLabels, type DepthPreference } from '../taptap/depth-check';
 import {
   drawers, defaultState, islandTypes, settings, styleNames, swatchColors, toolNames, toolTips, toolsIn, townTypes,
   type Action, type HudGuide, type HudState, type HudViewport,
 } from './hud-data';
 export type { Action, HudState, HudViewport, HudGuide, HudTown } from './hud-data';
 
-type Page = 'menu'|'towns'|'town'|'guide'|'group'|'entry'|'grow'|'character'|'newIsland'|'settings'|'transfer'|'tools'|'help';
+type Page = 'menu'|'towns'|'town'|'guide'|'group'|'entry'|'grow'|'character'|'newIsland'|'settings'|'renderMode'|'transfer'|'tools'|'help';
 type Source = {width:number; height:number; getContext(type:'2d', options?: CanvasRenderingContext2DSettings): CanvasRenderingContext2D | null};
 type GuideImageLoader = (id:string, done:(image:CanvasImageSource | null)=>void)=>void;
 interface Hit extends Rect { tap?:()=>void; drag?: 'tray'|'page'|'stick'|'up'|'down'|'climate' }
 const titles: Record<Page,string> = { menu:'小镇手册', towns:'我的小镇', town:'管理小镇', guide:'发现图鉴', group:'发现图鉴', entry:'图鉴笔记',
   grow:'长出小镇', character:'选择小镇风格', newIsland:'前往新岛', settings:'小镇设置',
-  transfer:'分享与迁移', tools:'工具设置', help:'怎么玩' };
+  renderMode:'画面模式', transfer:'分享与迁移', tools:'工具设置', help:'怎么玩' };
 const choiceName = (mode: keyof typeof settings, value: string) => settings[mode].find(v=>v[0]===value)?.[1] ?? value;
 
 export function createHud(canvas: Source, initial: HudViewport, dispatch: Action, loadGuideImage?:GuideImageLoader, iconImage?: HTMLImageElement) {
@@ -376,10 +377,17 @@ export function createHud(canvas: Source, initial: HudViewport, dispatch: Action
         para('把代码发给朋友，对方就能在自己的小镇手册里导入副本。'); break;
       case 'settings':
         if (state.showPrivacy) row('guide','隐私政策',()=>act('privacy',undefined,false));
+        if (state.depthPreference) row('tune','画面模式',sub('renderMode'),depthLabels[state.depthPreference]);
         if (state.loginStatus) row('towns','TapTap 登录',()=>act('login',undefined,false),state.loginStatus);
         if (state.canAddToDesktop) row('island','添加到桌面',()=>act('desktop',undefined,false));
         for(const [id,title,icon] of [['music','背景音乐','music'],['sound','游戏音效','volume'],['rebuild','居民自动重建','mend'],['raiders','海盗自然来访','raid']] as const)
           row(icon,title,()=>act(id,!state[id],false),state[id]?'已开':'已关',state[id]);
+        break;
+      case 'renderMode':
+        if (state.activeDepth) para('本次使用'+depthLabels[state.activeDepth]+'。');
+        for (const mode of Object.keys(depthLabels) as DepthPreference[])
+          row('tune',depthLabels[mode],()=>act('depthMode',mode,false),state.depthPreference===mode?'已选':'');
+        para('遇到墙面或屋顶消失时，可以选兼容绘制，关闭并重新打开游戏后生效。');
         break;
       case 'tools': {
         if(toolTips[state.item])para(toolNames[state.item]+' · '+toolTips[state.item]);

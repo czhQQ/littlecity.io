@@ -1,3 +1,4 @@
+import { readColorDepth, readGroundHeight, type ColorDepthFormat } from './color-depth';
 // Falling rain and snow over the finished page (Seasons, design section 13a). The particles are made
 // in the vertex shader from their number (shaders/weather.ts): this file only picks the square of
 // world tiles the camera can see, how many particles to show (capped, lighter on phones, thinned out
@@ -75,7 +76,7 @@ const rgb = (hex: string): [number, number, number] => {
   return [r / 255, g / 255, b / 255];
 };
 
-export function createPrecip(shared: PrecipTargets, phone: boolean, pixelRatio: number): Precip {
+export function createPrecip(shared: PrecipTargets, phone: boolean, pixelRatio: number, depthFormat: ColorDepthFormat | null = null): Precip {
   const maxTiles = phone ? MAX_TILES_PHONE : MAX_TILES;
   const slots = maxTiles * maxTiles * PER;
   const geometry = new THREE.BufferGeometry();
@@ -111,8 +112,8 @@ export function createPrecip(shared: PrecipTargets, phone: boolean, pixelRatio: 
     };
     const material = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
-      vertexShader: precipVertex,
-      fragmentShader: precipFragment,
+      vertexShader: readGroundHeight(precipVertex, depthFormat),
+      fragmentShader: readColorDepth(precipFragment, depthFormat),
       uniforms: u,
       transparent: true,
       // A rain stroke's corners wind either way, as it falls down the page.
