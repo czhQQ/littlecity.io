@@ -2,6 +2,8 @@ node_modules/
 dist/
 /xhs-dist/
 /Little-City-XHS-local.zip
+/taptap-h5-dist/
+/验收/
 .context/
 .gstack/
 coverage/

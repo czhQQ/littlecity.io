@@ -64,7 +64,7 @@ function importRules(dir) {
 }
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'xhs-dist/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
+  { ignores: ['dist/**', 'xhs-dist/**', 'taptap-h5-dist/**', '验收/**', 'node_modules/**', 'spike/**', '.context/**', '.gstack/**', 'docs/**', 'coverage/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -95,5 +95,9 @@ export default tseslint.config(
   {
     files: ['compat-xhs.js'],
     languageOptions: { globals: { Element: 'readonly', Event: 'readonly', Node: 'readonly' } },
+  },
+  {
+    files: ['taptap-h5/bridge.js'],
+    languageOptions: { globals: { window: 'readonly', tap: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly' } },
   },
 );

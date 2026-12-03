@@ -11,6 +11,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:xhs": "node build-xhs.mjs",
+    "pack:taptap-h5": "python -B taptap-h5/build.py",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run --project unit",
