@@ -1,6 +1,5 @@
 import { placedInfo, type PlacedKind } from '@/core/kinds';
 import { RAMPS } from '@/style/palette';
-import type { DepthPreference, TownDepth } from '../taptap/depth-check';
 import { isToolId, isFloorPiece, isLandTool, drawerItems, type ItemId, type DrawerId } from '@/ui/pieces';
 
 export type Action = (type: string, value?: string | number | boolean) => void;
@@ -17,8 +16,6 @@ export interface HudViewport {
 export interface HudTown { id: string; name: string; current?: boolean }
 export interface HudGuide { id: string; name: string; how: string; group: string; found: boolean; present?: boolean; when?: string; buildable?: boolean }
 export interface HudState {
-  depthPreference?: DepthPreference;
-  activeDepth?: TownDepth;
   showPrivacy?: boolean;
   loginStatus?: string;
   codeShareOnly?: boolean; canAddToDesktop?: boolean; canSavePostcard?: boolean;

@@ -13,21 +13,12 @@ import { t } from '@/i18n'
 import { addToDesktop } from '../taptap/platform'
 import { isTapTap } from './target'
 import { createTapSession } from '../taptap/session'
-import { depthPreferenceKey, type DepthPreference } from '../taptap/depth-check'
 
 export function start(wx:any, screen:any, env:any) {
   let size=env.viewport()
   env.setViewport(size)
   const load=createPacks(wx)
-  let device: {brand?:string; model?:string} | undefined, depthPreference:DepthPreference='auto'
-  if (isTapTap) {
-    try { device=wx.getDeviceInfo?.() } catch { /* The functional probe still checks unknown devices. */ }
-    try {
-      const stored=env.localStorage.getItem(depthPreferenceKey)
-      if (stored==='hardware' || stored==='compatibility') depthPreference=stored
-    } catch { /* The initial setting is automatic. */ }
-  }
-  const render=createWechatRenderer(screen,size.width,size.height,size.pixelRatio,device,depthPreference)
+  const render=createWechatRenderer(screen,size.width,size.height,size.pixelRatio)
   // Three has established the screen's real backing size, including its GPU
   // limit. Use identical pixels for the text pass to avoid a second resample.
   const hudViewport=()=>({...size,backingWidth:screen.width,backingHeight:screen.height})
@@ -88,7 +79,6 @@ export function start(wx:any, screen:any, env:any) {
   const session=isTapTap && createTapSession(wx,import.meta.env.VITE_TAPTAP_AUTH_ORIGIN,status=>hud.setState({loginStatus:status}))
   if (session) hud.setState({loginStatus:'未登录'})
   if (isTapTap) hud.setState({
-    depthPreference, activeDepth:render.nativeDepth,
     showPrivacy:true,
     codeShareOnly:share.codeShareOnly,
     canAddToDesktop:typeof wx.createHomeScreenWidget === 'function',
@@ -96,14 +86,6 @@ export function start(wx:any, screen:any, env:any) {
   })
   async function towns(){ hud.setState({towns:await model.towns(),townName:model.townName}) }
   async function action(name:string,value?:string|number|boolean) {
-    if (isTapTap && name==='depthMode' && (value==='compatibility' || value==='hardware' || value==='auto')) {
-      try { env.localStorage.setItem(depthPreferenceKey,value) }
-      catch { hud.toast('画面设置未保存，请重试。'); return }
-      depthPreference=value
-      hud.setState({depthPreference})
-      hud.toast('设置已保存，重新打开游戏后生效。')
-      return
-    }
     if (name==='privacy' && isTapTap) {
       // Native feedback remains readable even while the welcome town is growing.
       const explain=(content:string)=>wx.showModal({title:'隐私政策',content,showCancel:false,confirmText:'知道了'})
@@ -208,6 +190,7 @@ export function start(wx:any, screen:any, env:any) {
     music.touch()
   })
   let visible=true, raf:number|undefined, previous=0, first=true, uploadResizedHud=false
+  let renderFailed=false
   const schedule=()=>{if(visible && raf===undefined) raf=env.requestAnimationFrame(frame)}
   function frame(){
     raf=undefined
@@ -233,10 +216,11 @@ export function start(wx:any, screen:any, env:any) {
         wx.hideLoading?.()
       }
     } catch(error) {
+      renderFailed=true
+      visible=false
       console.error('小镇画面',error)
       model.flush(); wx.hideLoading?.()
       wx.showModal({title:'小镇绘制中断',content:'请关闭小游戏后重新进入。'+String(error).slice(0,90),showCancel:false})
-      visible=false
       return
     }
     schedule()
@@ -265,6 +249,7 @@ export function start(wx:any, screen:any, env:any) {
     currentAudio()?.suspend?.()
   })
   wx.onShow((opts:any)=>{
+    if(renderFailed)return
     updateViewport()
     visible=true;previous=0;music.visible(true)
     const ctx=currentAudio()

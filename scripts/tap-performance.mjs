@@ -57,6 +57,8 @@ export async function measureTapPerformance(page, viewport, { historical = false
       const gl = env.__lcRenderer.getContext()
       const info = gl.getExtension('WEBGL_debug_renderer_info')
       result.gpu = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+      const depthMode = view.nativeDepth?.()
+      if (depthMode) result.renderPath = depthMode === 'compatibility' ? 'separate' : 'combined'
       finishDraw(gl)
       result.firstDrawMs = performance.now()-result.start
       result.firstTriangles = view.stats().triangles
@@ -98,7 +100,7 @@ export async function measureTapPerformance(page, viewport, { historical = false
   await page.waitForFunction(() => window.tapMetrics.interactiveMs || window.q.modals.length,null,{timeout:90000})
   const startup = await page.evaluate(() => {
     const m=window.tapMetrics
-    return {renderer:m.gpu,firstDrawMs:m.firstDrawMs,interactiveMs:m.interactiveMs,
+    return {renderer:m.gpu,renderPath:m.renderPath,firstDrawMs:m.firstDrawMs,interactiveMs:m.interactiveMs,
       firstTriangles:m.firstTriangles,fullAtFirstDraw:m.fullAtFirstDraw,modals:window.q.modals}
   })
   assert.deepEqual(startup.modals,[])

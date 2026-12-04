@@ -11,7 +11,6 @@ import { createOverlay } from './render-overlay';
 import { createFlightControls } from './render-flight';
 import { createTownMischief } from './render-mischief';
 import { isTapTap } from './target';
-import { chooseTownDepth, type DepthPreference } from '../taptap/depth-check';
 
 /** The real GL context stays with the screen canvas. The town expects CSS-pixel layout bounds. */
 function layoutCanvas(native: HTMLCanvasElement, size: { width: number; height: number }): HTMLCanvasElement {
@@ -31,21 +30,18 @@ function layoutCanvas(native: HTMLCanvasElement, size: { width: number; height: 
   } as unknown as HTMLCanvasElement;
 }
 
-export function createWechatRenderer(native: HTMLCanvasElement, width: number, height: number, dpr: number,
-  device?: {brand?:string; model?:string}, preference?: DepthPreference) {
+export function createWechatRenderer(native: HTMLCanvasElement, width: number, height: number, dpr: number) {
   const size = { width, height };
   const gl = native.getContext('webgl2');
   if (!gl) throw new Error('WebGL 2 unavailable');
-  const nativeDepth = isTapTap ? chooseTownDepth(gl,device,preference) : undefined;
   const maxSide = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 2048);
   const viewportLimits = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | null;
   const maxWidth = Math.min(maxSide, viewportLimits?.[0] || maxSide);
   const maxHeight = Math.min(maxSide, viewportLimits?.[1] || maxSide);
   const maxDisplayPixels = 4 * 1024 * 1024;
-  // Budget the scene independently of the device-density HUD. The compatibility
-  // path starts one level down because it draws an extra visibility pass.
+  // Budget the scene independently of the device-density HUD.
   const townBudgets = [720 * 1280, 540 * 960, 432 * 768, 360 * 640];
-  let qualityLevel = nativeDepth === 'compatibility' ? 1 : 0;
+  let qualityLevel = 0;
   // At 19 ms the game is nearing 50 fps. The governor waits for sustained
   // pressure and trials a sharper level again after the frame cadence settles.
   const governor = isTapTap ? createGovernor(townBudgets.length, qualityLevel, undefined, 19,
@@ -59,7 +55,6 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
   const townPixelRatio = (w: number, h: number) =>
     Math.min(displayPixelRatio(w, h), Math.sqrt(townBudgets[qualityLevel]! / (w * h)));
   const view = createTownView(layoutCanvas(native, size), {
-    nativeDepth,
     outputPixelRatio: isTapTap ? townPixelRatio : displayPixelRatio,
     displayPixelRatio: isTapTap ? displayPixelRatio : undefined,
   });
@@ -197,7 +192,7 @@ export function createWechatRenderer(native: HTMLCanvasElement, width: number, h
     view.render(signals);
   }
   return {
-    view, nativeDepth, reset, show, dress, home, frame,
+    view, reset, show, dress, home, frame,
     mischief,
     mischiefTool: acts.use,
     undoMischief: acts.undo,

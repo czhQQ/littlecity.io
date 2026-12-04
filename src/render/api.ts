@@ -97,6 +97,8 @@ export interface ViewOptions {
 
 export interface TownView {
   readonly canvas: HTMLCanvasElement;
+  /** Active native town attachments after pixel verification. */
+  nativeDepth?(): 'hardware' | 'compatibility' | undefined;
   /** How life moves things. */
   readonly stage: LifeStage;
 
